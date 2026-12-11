@@ -1,0 +1,13 @@
+/config.php
+/storage/*.sqlite
+/storage/*.sqlite-journal
+/storage/backups/*
+/storage/sessions/*
+!/storage/backups/.gitkeep
+!/storage/sessions/.gitkeep
+.env
+
+/storage/*.bak
+/storage/*.sqlite-wal
+/storage/*.sqlite-shm
+*.stackdump

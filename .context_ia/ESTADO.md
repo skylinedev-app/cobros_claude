@@ -1,0 +1,45 @@
+# ESTADO — Cobro (préstamos a amigos) · actualizado 2026-12-11
+
+## Objetivo
+Sistema para registrar préstamos de Julio a amigos, operable por: web (jQuery+SweetAlert2), Claude (skill `prestamos`), Siri Atajos (API). Migrar créditos desde WhatsApp/otros sistemas. Backups comprimidos/cifrados por correo y Google Drive. Hosting compartido → PHP plano + SQLite.
+
+## Stack y decisiones vigentes
+PHP ≥7.4 sin Composer · SQLite (PDO, journal DELETE) · jQuery 3.7.1 + SweetAlert2 11 por CDN (CSP) · Interés simple % mensual, devengo diario (tasa/30), abono paga interés→capital, saldos calculados al consultar · Auth: sesión+`X-Requested-With` (web) o Bearer SHA-256 (API) · Backups: VACUUM INTO→gzip→AES-256-GCM→mail()/Apps Script→Drive; sin passphrase no se envía.
+Diseño: `docs/superpowers/specs/2026-12-11-cobro-prestamos-design.md` · Plan: `docs/superpowers/plans/2026-12-11-cobro-prestamos-plan.md`.
+
+## Mapa de archivos
+`src/{Calculator,Db,Repo,Api,ApiException,Auth,Backup,bootstrap}.php` · `api/index.php` (router `?r=`) · `index.html`, `assets/app.{js,css}` · `cron/backup.php` (CLI) · `bin/setup.php` (genera config.php, clave API, passphrase) · `bin/restore.php` · `tests/run.php` · `skill/prestamos/SKILL.md` (copia instalada en `C:\Users\cesar\.claude\skills\prestamos\`) · `docs/{BACKUPS,SIRI}.md`, `README.md`.
+
+## Hecho
+Todo el código, 54 pruebas pasando (`php tests/run.php`), prueba HTTP real vía php-cgi OK, revisión ECC php-reviewer + security-reviewer aplicada (rutas, XSS, sesiones, transacciones, backups cifrados obligatorios).
+
+## Rediseño móvil/PWA (2026-12-11, 2ª tanda)
+UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.css` (tokens claro/oscuro, hero con anillo, hojas SweetAlert), `assets/app.js` (router por hash: inicio/personas/cobros/persona/mas/nuevo), `assets/theme.js`, `manifest.webmanifest`, `sw.js` (VERSION cobro-v2; shell SWR, CDN cache-first, api/ nunca), `assets/icons/*.png` (`bin/make-icons.php`). Verificada visualmente en el navegador del panel a 375×812 (oscuro) con API simulada (node mock en el scratchpad). NO verificado: registro del service worker (el panel lo bloquea), instalación real, modo claro, escritorio. Los 4 enlaces de Facebook del usuario NO se pudieron ver (reels con login); pedir capturas si quiere ajustar al estilo de esos videos.
+
+### 3ª tanda: estilo "vidrio" (capturas de Cirrel/Taivo/Horalo que envió el usuario)
+- `GET summary` ahora devuelve `por_mes` (6 meses: prestado por `start_date`, cobrado por `paid_at`); 56 pruebas pasan.
+- `app.css`: fondo con luces radiales, tarjetas translúcidas con blur, entrada escalonada (`rise`), gráfica (`.chart`, línea que se dibuja, área, punto final), `.delta`.
+- `app.js`: `areaChart()`, `smooth()`, `delta()`; KPI "Prestado/mes" con variación y tarjeta "Flujo de los últimos 6 meses". `sw.js` VERSION cobro-v3.
+- Verificado en 375×812 en tema oscuro y claro con API simulada. No se pudo ver el movimiento de los reels (solo imágenes); si pasa el video, instalar ffmpeg para sacar fotogramas.
+
+### 4ª tanda (2026-12-11): interés por mes completo, cuotas, dinero propio, recordatorios, offline-first
+- Modelo nuevo (`Calculator`, `Schedule`): mes completo desde el día 1, interés impago → capital, abono a interés primero y luego capital; cuotas semanal/quincenal/mensual (defecto 2 meses). Sustituye el devengo diario de arriba (`interes_diario` ya no existe; ahora `interes_mes`, `proximo_cobro`, `cuotas[]`).
+- Dinero propio (`Ledger`, tablas `accounts`/`movements`, pestaña **Yo**), recordatorios por persona/mes (`reminders`, pestaña Cobros→Recordar), idempotencia `cid` (tabla `idempotency`). `Db::LATEST=2`; migra solo y deja `storage/prestamos.sqlite.pre-v2.bak`. Respaldo manual previo: `storage/prestamos.PRE-CUOTAS-20261211.sqlite`.
+- Offline-first en `assets/app.js`: caché de GET en localStorage (`cobro.v1.c:*`), cola `cobro.v1.outbox`, banner "Sin internet" / "El servidor no responde", sync al volver la red (cada 20 s), superposición optimista de abonos/movimientos. `sw.js` VERSION cobro-v4.
+- 119 pruebas pasan. Verificado en navegador 375×812 con un mock que sirve instantáneas de la API real: carga con servidor caído, aviso, abono encolado y sincronizado una sola vez. NO verificado: SW real, correo/Drive, Apache/.htaccess, un teléfono real, modo claro de las pantallas nuevas.
+
+## Pendiente (requiere al usuario)
+1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
+2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.
+3. Configurar cron diario y (opcional) Apps Script de Drive (`docs/BACKUPS.md`); crear atajo Siri (`docs/SIRI.md`).
+4. Migración: pegar chats de WhatsApp en una conversación con Claude → skill arma el JSON de `import` con `ref` estable.
+5. Mejoras no hechas (revisión): límite de frecuencia de `POST backup`, clave de API con alcance reducido, contador global de intentos de login, alojar jQuery/Swal en local con SRI.
+
+## Comandos
+`C:\laragon\bin\php\php-8.1.10-Win32-vs16-x64\php.exe tests/run.php` · `php -S` NO responde en este entorno (usar php-cgi, ver ai_map.md).
+
+## Reglas del usuario
+Usar superpowers y ECC; sin preguntas; jQuery + SweetAlert; SQLite; nada de librerías avanzadas. GateGuard (ECC) exige presentar "facts" antes de cada primera escritura/`rm`.
+
+## Próximo paso
+Desplegar y ejecutar `bin/setup.php`; luego importar los créditos de WhatsApp.

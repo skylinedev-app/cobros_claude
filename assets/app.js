@@ -1,0 +1,875 @@
+/* Cobro — app móvil (PWA, offline-first). jQuery + SweetAlert2. Todo dato dinámico pasa por esc() antes de ir a HTML.
+ *
+ * Offline-first: cada lectura buena se guarda en el teléfono; sin internet o con el servidor caído se muestran esos datos.
+ * Las escrituras que fallan por red/servidor van a una cola local (con id único "cid", el servidor ignora repetidos)
+ * y se sincronizan solas al volver la conexión. El aviso superior distingue "sin internet" de "servidor no responde". */
+(function ($) {
+  'use strict';
+
+  var API = 'api/index.php';
+  var $view = $('#view');
+  var S = {
+    summary: null, persons: [], loans: [], rem: [], accounts: [], filter: 'all', q: '', loaded: false, deferred: null,
+    loginOpen: false, openNew: false, cob: 'pend', month: new Date().toLocaleDateString('sv-SE').slice(0, 7), lastSrc: '', lastDst: ''
+  };
+
+  // ---------- Utilidades ----------
+  var ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ESC[c]; }); }
+  function num(n) { return Number(n || 0).toLocaleString('es-CO'); }
+  function money(n) { n = Number(n || 0); return (n < 0 ? '-$' : '$') + num(Math.abs(n)); }
+  function digits(s) { return parseInt(String(s == null ? '' : s).replace(/\D/g, ''), 10) || 0; }
+  function today() { return new Date().toLocaleDateString('sv-SE'); }
+  function norm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+  function ic(name, cls) { return '<svg class="ic ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+  function initials(n) { var p = String(n).trim().split(/\s+/); return ((p[0] || '?')[0] + (p[1] ? p[1][0] : '')).toUpperCase(); }
+  function hue(n) { var h = 0, i; for (i = 0; i < n.length; i++) { h = (h * 31 + n.charCodeAt(i)) % 360; } return h; }
+  function av(n, cls) { var h = hue(String(n)); return '<span class="avatar ' + (cls || '') + '" style="background:linear-gradient(145deg,hsl(' + h + ' 62% 46%),hsl(' + ((h + 40) % 360) + ' 58% 36%))">' + esc(initials(n)) + '</span>'; }
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function dayDiff(d) { var a = d.split('-'); var t = new Date(); return Math.round((Date.UTC(+a[0], a[1] - 1, +a[2]) - Date.UTC(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5); }
+  function shortDate(d) { var a = String(d).slice(0, 10).split('-'); return new Date(+a[0], a[1] - 1, +a[2]).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }).replace('.', ''); }
+  function monthLabel(m) { var a = m.split('-'); var s = new Date(+a[0], a[1] - 1, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function shiftMonth(m, k) { var a = m.split('-'), t = (+a[0]) * 12 + (+a[1] - 1) + k; return Math.floor(t / 12) + '-' + p2(t % 12 + 1); }
+  function dueInfo(d) {
+    var n = dayDiff(d), txt, cls = '';
+    if (n < 0) { txt = 'venció hace ' + (-n) + ' d'; cls = 'bad'; }
+    else if (n === 0) { txt = 'vence hoy'; cls = 'warn'; }
+    else { txt = 'vence en ' + n + ' d'; cls = n <= 7 ? 'warn' : ''; }
+    return { txt: shortDate(d) + ' · ' + txt, cls: cls };
+  }
+  // Próximo vencimiento de un préstamo: la siguiente cuota sin pagar, o su fecha final si no tiene plan
+  function nextDue(l) {
+    var c = l.calculo, q = c.proxima_cuota;
+    if (q) { var d = dueInfo(q.fecha); return { date: q.fecha, txt: 'Cuota ' + q.n + '/' + c.cuotas_total + ' · ' + money(q.restante) + ' · ' + d.txt, cls: q.estado === 'vencida' ? 'bad' : d.cls }; }
+    if (l.due_date) { var e = dueInfo(l.due_date); return { date: l.due_date, txt: e.txt, cls: e.cls }; }
+    return null;
+  }
+  // Fechas de cuotas (igual que el servidor) para mostrar el vencimiento mientras se llena el formulario
+  function addMonths(d, n) { var a = d.split('-'), t = (+a[0]) * 12 + (+a[1] - 1) + n, y = Math.floor(t / 12), m = t % 12 + 1, dim = new Date(y, m, 0).getDate(); return y + '-' + p2(m) + '-' + p2(Math.min(+a[2], dim)); }
+  function addDays(d, n) { var a = d.split('-'); return new Date(Date.UTC(+a[0], a[1] - 1, +a[2] + n)).toISOString().slice(0, 10); }
+  function planEnd(start, n, per) { if (!start || !n) { return ''; } return per === 'semanal' ? addDays(start, 7 * n) : per === 'quincenal' ? addDays(start, 15 * n) : addMonths(start, n); }
+  var DEF_N = { mensual: 2, quincenal: 4, semanal: 8 };
+
+  function countUp($el, to) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { $el.text(money(to)); return; }
+    var t0 = null;
+    function f(t) {
+      if (t0 === null) { t0 = t; }
+      var p = Math.min(1, (t - t0) / 700), e = 1 - Math.pow(1 - p, 3);
+      $el.text(money(Math.round(to * e)));
+      if (p < 1) { requestAnimationFrame(f); }
+    }
+    requestAnimationFrame(f);
+  }
+
+  // ---------- Almacenamiento local, estado de red y cola de cambios ----------
+  var NS = 'cobro.v1.';
+  var Store = {
+    get: function (k) { try { var s = localStorage.getItem(NS + k); return s ? JSON.parse(s) : null; } catch (e) { return null; } },
+    set: function (k, val) { try { localStorage.setItem(NS + k, JSON.stringify(val)); return true; } catch (e) { return false; } },
+    clear: function () { try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf(NS) === 0) { localStorage.removeItem(k); } }); } catch (e) { /* sin almacenamiento */ } }
+  };
+  var net = 'ok';          // ok | offline (sin internet) | server (el servidor no responde)
+  var syncing = false;
+  var cacheAt = 0;         // cuándo se guardaron los datos que se están mostrando
+  var QUEUEABLE = /^(loans|payments|movements|persons|accounts|reminders)(\/\d+)?$/;
+
+  function outbox() { return Store.get('outbox') || []; }
+  function saveOutbox(q) { Store.set('outbox', q); renderBanner(); }
+  function isNetFail(xhr) { return xhr.status === 0 || xhr.status >= 500; }
+  function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+  function setNet(state) { net = state; renderBanner(); }
+  function failState() { return navigator.onLine === false ? 'offline' : 'server'; }
+
+  function renderBanner() {
+    var n = outbox().length, msg = '', cls = '';
+    if (net === 'offline') { msg = 'Sin internet · usando los datos guardados'; cls = 'off'; }
+    else if (net === 'server') { msg = 'El servidor no responde · usando los datos guardados'; cls = 'srv'; }
+    if (net !== 'ok' && cacheAt) { msg += ' (' + new Date(cacheAt).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ')'; }
+    if (n) { msg += (msg ? ' · ' : '') + (syncing ? 'sincronizando…' : n + (n === 1 ? ' cambio por sincronizar' : ' cambios por sincronizar')); cls = cls || 'pend'; }
+    var $b = $('#offline');
+    $('body').toggleClass('hasbanner', !!msg);
+    if (!msg) { $b.prop('hidden', true); return; }
+    $b.attr('class', 'banner ' + cls).prop('hidden', false);
+    $('#netmsg').text(msg);
+    $('#syncbtn').prop('hidden', !n).text('Ver');
+  }
+
+  function opLabel(op) {
+    var d = op.data || {}, r = op.route.split('/')[0], who = d.person_name ? ' · ' + d.person_name : '';
+    if (op.method === 'POST' && r === 'loans') { return 'Préstamo ' + money(digits(d.principal)) + who; }
+    if (op.method === 'POST' && r === 'payments') { return 'Abono ' + money(digits(d.amount)) + (d.loan_id ? ' (préstamo #' + d.loan_id + ')' : who); }
+    if (op.method === 'POST' && r === 'movements') { return ({ ingreso: 'Ingreso', gasto: 'Gasto', transferencia: 'Transferencia' }[d.kind] || 'Movimiento') + ' ' + money(digits(d.amount)); }
+    if (op.method === 'POST' && r === 'reminders') { return 'Marcar recordatorio'; }
+    if (op.method === 'POST' && r === 'accounts') { return 'Nueva cuenta' + who; }
+    if (op.method === 'DELETE') { return 'Quitar ' + ({ loans: 'préstamo', payments: 'abono', movements: 'movimiento', persons: 'persona', accounts: 'cuenta', reminders: 'recordatorio' }[r] || 'registro'); }
+    return 'Cambio en ' + r;
+  }
+  function enqueue(method, route, payload) {
+    var q = outbox(), op = { id: newCid(), method: method, route: route, data: payload || null, at: Date.now() };
+    q.push(op);
+    saveOutbox(q);
+    return op;
+  }
+
+  // Los cambios pendientes se superponen a los datos guardados: el saldo ya refleja lo que acabas de registrar
+  function applyOutbox() {
+    outbox().forEach(function (op) {
+      var d = op.data || {}, seg = op.route.split('/'), r = seg[0];
+      if (op.method === 'POST' && r === 'payments') {
+        var l = S.loans.filter(function (x) { return x.id === parseInt(d.loan_id, 10); })[0];
+        if (!l) { return; }
+        var amt = Math.min(digits(d.amount), l.calculo.total_adeudado);
+        l.calculo.total_adeudado -= amt; l.calculo.total_pagado += amt; l.pend = (l.pend || 0) + amt;
+        if (l.calculo.total_adeudado <= 0) { l.calculo.estado = 'pagado'; }
+        S.summary.total_por_cobrar -= amt; S.summary.total_cobrado += amt;
+        S.persons.forEach(function (p) { if (p.id === l.person_id) { p.totales.total_adeudado -= amt; } });
+        S.rem.forEach(function (x) { if (x.person_id === l.person_id) { x.total_adeudado -= amt; x.abono_mes += amt; x.sin_abono_mes = false; } });
+      } else if (op.method === 'POST' && r === 'reminders') {
+        S.rem.forEach(function (x) { if (x.person_id === parseInt(d.person_id, 10)) { x.enviado = { id: 0, sent_at: new Date(op.at).toISOString() }; } });
+      } else if (op.method === 'DELETE' && r === 'reminders') {
+        S.rem.forEach(function (x) { if (x.person_id === parseInt(seg[1], 10)) { x.enviado = null; } });
+      } else if (op.method === 'PUT' && r === 'persons') {
+        S.persons.forEach(function (p) { if (p.id === parseInt(seg[1], 10)) { if (d.person_name) { p.name = d.person_name; } if ('phone' in d) { p.phone = d.phone; } if ('notes' in d) { p.notes = d.notes; } } });
+      }
+    });
+  }
+  function pendingTag(l) { return l.pend ? ' <span class="pendtag">⏳ abono pendiente ' + money(l.pend) + '</span>' : ''; }
+
+  // ---------- API ----------
+  function api(method, route, data) {
+    var dfd = $.Deferred(), isGet = method === 'GET', payload = data;
+    if (method === 'POST' && QUEUEABLE.test(route)) { payload = $.extend({ cid: newCid() }, data); }
+    $.ajax({
+      url: API + '?r=' + route, method: method, data: payload ? JSON.stringify(payload) : undefined, timeout: 12000,
+      contentType: 'application/json', dataType: 'json', headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    }).done(function (d, st, xhr) {
+      if (net !== 'ok') { net = 'ok'; renderBanner(); }
+      if (isGet && route !== 'me') { cacheAt = Date.now(); Store.set('c:' + route, { at: cacheAt, d: d }); }
+      dfd.resolve(d, st, xhr);
+    }).fail(function (xhr) {
+      if (isNetFail(xhr)) {
+        setNet(failState());
+        if (isGet) {
+          var c = route === 'me' ? null : Store.get('c:' + route);
+          if (c) { cacheAt = c.at; renderBanner(); dfd.resolve(c.d, 'cache', xhr); return; }
+        } else if (QUEUEABLE.test(route)) {
+          enqueue(method, route, payload);
+          dfd.resolve({ ok: true, pendiente: true, texto: 'Guardado en el teléfono. Se sincronizará cuando haya conexión.' }, 'queued', xhr);
+          return;
+        }
+      } else if (xhr.status === 401 && route !== 'login') { login(); }
+      dfd.reject(xhr);
+    });
+    return dfd.promise();
+  }
+  function errText(xhr) {
+    if (xhr.responseJSON && xhr.responseJSON.error) { return xhr.responseJSON.error; }
+    if (xhr.status === 0) { return navigator.onLine === false ? 'Sin internet y sin datos guardados' : 'El servidor no responde'; }
+    return xhr.status >= 500 ? 'Error del servidor' : 'Error inesperado';
+  }
+
+  // Envía la cola en orden. Si falla la red se detiene (se reintenta sola); si el servidor rechaza un cambio, queda marcado.
+  function sync() {
+    var q0 = outbox();
+    if (syncing || !q0.length) { return; }
+    syncing = true; renderBanner();
+    var done = 0;
+    function finish() {
+      syncing = false; renderBanner();
+      if (done) { toast(done + (done === 1 ? ' cambio sincronizado' : ' cambios sincronizados')); reload(); }
+    }
+    (function next() {
+      var item = outbox().filter(function (x) { return !x.err; })[0];
+      if (!item) { finish(); return; }
+      $.ajax({
+        url: API + '?r=' + item.route, method: item.method, data: item.data ? JSON.stringify(item.data) : undefined, timeout: 15000,
+        contentType: 'application/json', dataType: 'json', headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      }).done(function () {
+        saveOutbox(outbox().filter(function (x) { return x.id !== item.id; })); done++; setNet('ok'); next();
+      }).fail(function (xhr) {
+        if (isNetFail(xhr)) { setNet(failState()); finish(); }
+        else if (xhr.status === 401) { finish(); login(); }
+        else if (xhr.status === 404 && item.method === 'DELETE') { saveOutbox(outbox().filter(function (x) { return x.id !== item.id; })); next(); }
+        else { saveOutbox(outbox().map(function (x) { if (x.id === item.id) { x.err = errText(xhr); } return x; })); next(); }
+      });
+    })();
+  }
+  function showOutbox() {
+    var q = outbox(), h = '<div class="card">';
+    if (!q.length) { h += '<div class="empty" style="padding:18px">' + ic('check') + '<p>Todo sincronizado</p></div>'; }
+    q.forEach(function (op) {
+      h += '<div class="item" style="cursor:default"><div class="main"><div class="t">' + esc(opLabel(op)) + '</div><div class="s ' + (op.err ? 'bad' : '') + '">' + esc(op.err || ('Guardado ' + new Date(op.at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))) + '</div></div><a href="#" data-act="dropop" data-id="' + esc(op.id) + '" style="color:var(--danger);font-size:.8rem">descartar</a></div>';
+    });
+    h += '</div><p class="hint">' + (net === 'ok' ? 'Hay conexión: se envían solos.' : (net === 'offline' ? 'Sin internet: se enviarán al volver la conexión.' : 'El servidor no responde: se reintenta cada 20 s.')) + '</p>';
+    Sheet.fire({ title: 'Por sincronizar', html: h, showCancelButton: true, confirmButtonText: 'Sincronizar ahora', cancelButtonText: 'Cerrar', showConfirmButton: q.length > 0 })
+      .then(function (r) { if (r.isConfirmed) { saveOutbox(outbox().map(function (x) { delete x.err; return x; })); sync(); } });
+  }
+  // Reintento automático: cada 20 s mientras haya cambios pendientes o no haya conexión
+  setInterval(function () {
+    if (net === 'ok' && !outbox().length) { return; }
+    $.ajax({ url: API + '?r=me', method: 'GET', timeout: 8000, dataType: 'json', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .done(function (d) { var was = net; setNet('ok'); if (d.autenticado) { sync(); if (was !== 'ok' && S.loaded && !outbox().length) { reload(); } } })
+      .fail(function (xhr) { if (isNetFail(xhr)) { setNet(failState()); } });
+  }, 20000);
+
+  // ---------- Hojas (SweetAlert2) ----------
+  var CLS = { popup: 'sheet', title: 'sheet-title', htmlContainer: 'sheet-body', confirmButton: 'btn primary', cancelButton: 'btn', denyButton: 'btn danger', input: 'sheet-input' };
+  var Sheet = Swal.mixin({
+    buttonsStyling: false, reverseButtons: true, customClass: CLS,
+    position: window.matchMedia('(max-width: 640px)').matches ? 'bottom' : 'center',
+    showClass: { popup: 'sheet-in' }, hideClass: { popup: 'sheet-out' }
+  });
+  function toast(msg, icon) { Swal.fire({ toast: true, position: 'top', icon: icon || 'success', titleText: msg, showConfirmButton: false, timer: 2600 }); }
+  function fail(xhr) { if (xhr.status !== 401) { toast(errText(xhr), 'error'); } }
+  function danger(title, text, btn) {
+    return Sheet.fire({ title: title, text: text, showCancelButton: true, confirmButtonText: btn || 'Sí, eliminar', cancelButtonText: 'Cancelar', customClass: $.extend({}, CLS, { confirmButton: 'btn danger' }) });
+  }
+
+  function login() {
+    if (S.loginOpen) { return; }
+    S.loginOpen = true;
+    Sheet.fire({
+      title: 'Entrar', input: 'password', inputPlaceholder: 'Contraseña', inputAttributes: { autocomplete: 'current-password' },
+      allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'Entrar', showLoaderOnConfirm: true,
+      preConfirm: function (pw) { return api('POST', 'login', { password: pw }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); }); }
+    }).then(function (r) { S.loginOpen = false; if (r.isConfirmed) { S.loaded = false; route(); sync(); } });
+  }
+
+  // ---------- Datos ----------
+  function load() {
+    return $.when(api('GET', 'summary'), api('GET', 'persons'), api('GET', 'loans'), api('GET', 'reminders'), api('GET', 'accounts')).done(function (a, b, c, d, e) {
+      S.summary = a[0].resumen; S.persons = b[0].personas; S.loans = c[0].prestamos; S.rem = d[0].recordatorios; S.accounts = e[0].cuentas; S.loaded = true;
+      applyOutbox();
+    });
+  }
+  function reload() { return load().done(route).fail(fail); }
+  function openLoans() { return S.loans.filter(function (l) { return l.calculo.estado !== 'pagado'; }); }
+  function remOf(pid) { return S.rem.filter(function (r) { return r.person_id === pid; })[0]; }
+  function accOptions(selected, none) {
+    var h = none ? '<option value="">' + esc(none) + '</option>' : '';
+    S.accounts.forEach(function (a) { h += '<option value="' + a.id + '"' + (String(a.id) === String(selected) ? ' selected' : '') + '>' + esc(a.name) + '</option>'; });
+    return h;
+  }
+
+  // ---------- Router ----------
+  function setTab(t) { $('#tabbar a').removeClass('on').filter('[data-tab="' + t + '"]').addClass('on'); }
+  function skeleton() {
+    $view.html('<div class="sk" style="height:46px;width:60%;margin:6px 0 16px"></div><div class="sk" style="height:178px"></div><div class="kpis"><div class="sk" style="height:64px"></div><div class="sk" style="height:64px"></div></div>');
+  }
+  function noData(xhr) {
+    $view.html('<div class="card empty" style="margin-top:40px">' + ic('alert') + '<p><b>' + esc(errText(xhr)) + '</b><br>Aún no hay datos guardados en este teléfono.</p><button class="btn primary" data-act="refresh">Reintentar</button></div>');
+  }
+  function route() {
+    var parts = (location.hash || '#/inicio').replace(/^#\/?/, '').split('/'), name = parts[0] || 'inicio';
+    if (name === 'nuevo') { S.openNew = true; history.replaceState(null, '', location.pathname + location.search + '#/inicio'); name = 'inicio'; }
+    setTab(name === 'persona' ? 'personas' : name);
+    window.scrollTo(0, 0);
+    if (!S.loaded) { skeleton(); load().done(function () { render(name, parts); }).fail(noData); } else { render(name, parts); }
+  }
+  function render(name, parts) {
+    if (name === 'personas') { people(); }
+    else if (name === 'cobros') { cobros(); }
+    else if (name === 'yo') { yo(); }
+    else if (name === 'persona') { personView(parseInt(parts[1], 10)); }
+    else if (name === 'mas') { more(); }
+    else { home(); }
+    if (S.openNew) { S.openNew = false; setTimeout(function () { newLoan(''); }, 250); }
+  }
+
+  // ---------- Piezas ----------
+  function kpi(icon, cls, v, k, extra) { return '<div class="kpi"><span class="chip ' + cls + '">' + ic(icon, 'sm') + '</span><div style="min-width:0"><div class="v num">' + esc(v) + '</div><div class="k">' + esc(k) + (extra || '') + '</div></div></div>'; }
+  function appbar(title, sub, right) { return '<header class="appbar"><div><h1>' + esc(title) + '</h1>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</div><div class="row" style="display:flex;gap:8px">' + (right || '') + '</div></header>'; }
+  function delta(cur, prev) {
+    if (!cur && !prev) { return '<span class="delta flat">—</span>'; }
+    if (!prev) { return '<span class="delta up">▲ nuevo</span>'; }
+    var p = Math.round((cur - prev) / prev * 100);
+    if (p === 0) { return '<span class="delta flat">= 0%</span>'; }
+    return '<span class="delta ' + (p > 0 ? 'up' : 'down') + '">' + (p > 0 ? '▲ +' : '▼ ') + p + '%</span>';
+  }
+  function smooth(pts) {
+    var d = 'M' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1), i, a, b, cx;
+    for (i = 1; i < pts.length; i++) { a = pts[i - 1]; b = pts[i]; cx = (a[0] + b[0]) / 2; d += ' C' + cx.toFixed(1) + ',' + a[1].toFixed(1) + ' ' + cx.toFixed(1) + ',' + b[1].toFixed(1) + ' ' + b[0].toFixed(1) + ',' + b[1].toFixed(1); }
+    return d;
+  }
+  function areaChart(m) {
+    var W = 320, H = 132, pl = 8, pr = 8, pt = 12, pb = 22, n = m.length, i, max = 1;
+    m.forEach(function (x) { max = Math.max(max, x.cobrado, x.prestado); });
+    function X(k) { return pl + k * (W - pl - pr) / (n - 1); }
+    function Y(v) { return pt + (1 - v / max) * (H - pt - pb); }
+    var pc = m.map(function (x, k) { return [X(k), Y(x.cobrado)]; }), pp = m.map(function (x, k) { return [X(k), Y(x.prestado)]; });
+    var base = H - pb, line = smooth(pc);
+    var area = line + ' L' + pc[n - 1][0].toFixed(1) + ',' + base + ' L' + pc[0][0].toFixed(1) + ',' + base + ' Z';
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Prestado y cobrado de los últimos meses"><defs><linearGradient id="gA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--brand);stop-opacity:.38"/><stop offset="1" style="stop-color:var(--brand);stop-opacity:0"/></linearGradient></defs><g class="grid">';
+    for (i = 0; i < 4; i++) { var gy = pt + i * (base - pt) / 3; s += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + gy.toFixed(1) + '" y2="' + gy.toFixed(1) + '"/>'; }
+    s += '</g><path class="area" d="' + area + '" fill="url(#gA)"/><path class="ln b" d="' + smooth(pp) + '"/><path class="ln a" style="--len:1000" d="' + line + '"/>';
+    s += '<circle class="dot" cx="' + pc[n - 1][0].toFixed(1) + '" cy="' + pc[n - 1][1].toFixed(1) + '" r="4.5"/>';
+    m.forEach(function (x, k) {
+      var a = x.mes.split('-'), lbl = new Date(+a[0], a[1] - 1, 1).toLocaleDateString('es-CO', { month: 'short' }).replace('.', '');
+      s += '<text class="mon" x="' + X(k).toFixed(1) + '" y="' + (H - 5) + '">' + esc(lbl) + '</text>';
+    });
+    return s + '</svg>';
+  }
+  function chipIcon(icon, cls) { return '<span class="kpi chip ' + cls + '" style="width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--surface-2);flex:none">' + ic(icon, 'sm') + '</span>'; }
+
+  // ---------- Inicio ----------
+  function home() {
+    var r = S.summary, C = 213.63;
+    var total = r.total_cobrado + r.total_por_cobrar, rec = total > 0 ? Math.round(r.total_cobrado / total * 100) : 0;
+    var pm = r.por_mes || [], cur = pm.length ? pm[pm.length - 1] : { cobrado: 0, prestado: 0 }, prev = pm.length > 1 ? pm[pm.length - 2] : { cobrado: 0, prestado: 0 };
+    var date = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' });
+    date = date.charAt(0).toUpperCase() + date.slice(1);
+    var h = appbar('Resumen', date, '<button class="iconbtn" data-act="refresh" aria-label="Actualizar">' + ic('refresh') + '</button><a class="iconbtn" href="#/mas" aria-label="Más">' + ic('grid') + '</a>');
+
+    if (!S.persons.length) {
+      $view.html(h + '<div class="card empty">' + ic('coins') + '<p><b>Aún no hay préstamos</b><br>Registra el primero y aquí verás tu tablero.</p><button class="btn primary" data-act="newloan" data-name="">Crear préstamo</button></div>');
+      return;
+    }
+
+    h += '<section class="hero"><div class="lbl">Por cobrar</div><div class="big num" id="heroAmt">' + money(0) + '</div><div class="row">' +
+      '<div class="pills"><span class="pill">Capital <b class="num">' + money(r.capital_pendiente) + '</b></span><span class="pill">Intereses <b class="num">' + money(r.interes_pendiente) + '</b></span></div>' +
+      '<div class="ring"><svg viewBox="0 0 80 80"><circle class="bg" cx="40" cy="40" r="34" fill="none" stroke-width="8"/><circle class="fg" id="ringFg" cx="40" cy="40" r="34" fill="none" stroke-width="8" stroke-linecap="round" stroke-dasharray="' + C + '" stroke-dashoffset="' + C + '" data-off="' + (C * (1 - rec / 100)).toFixed(2) + '"/></svg><span>' + rec + '%</span><small>recuperado</small></div></div></section>';
+
+    var pend = S.rem.filter(function (x) { return (x.atrasado || x.sin_abono_mes) && !x.enviado; }).length;
+    if (pend > 0) {
+      h += '<div class="card"><button class="item" data-act="gorec"><span class="kpi chip bad" style="width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--danger-soft);color:var(--danger)">' + ic('bell', 'sm') + '</span><div class="main"><div class="t">' + pend + (pend === 1 ? ' persona por recordar' : ' personas por recordar') + '</div><div class="s">Atrasados o sin abono este mes</div></div>' + ic('chevron', 'sm') + '</button></div>';
+    }
+
+    h += '<div class="kpis">' + kpi('check', 'ok', money(r.total_cobrado), 'Cobrado total') + kpi('alert', r.vencidos ? 'bad' : 'brand', r.vencidos, 'Vencidos') +
+      kpi('wallet', 'amb', money(cur.prestado), 'Prestado/mes', delta(cur.prestado, prev.prestado)) + kpi('users', 'brand', r.personas, 'Personas') + '</div>';
+    h += '<div class="quick"><button class="btn primary" data-act="newloan" data-name="">' + ic('plus', 'sm') + ' Préstamo</button><button class="btn" data-act="quickpay">' + ic('coins', 'sm') + ' Abono</button></div>';
+
+    if (pm.length > 1 && pm.some(function (x) { return x.cobrado || x.prestado; })) {
+      h += '<div class="sec"><h2>Flujo de los últimos 6 meses</h2></div><div class="card chart"><div class="head"><div><b class="num">' + money(cur.cobrado) + '</b>' + delta(cur.cobrado, prev.cobrado) + '<small>cobrado este mes</small></div>' +
+        '<div class="legend"><span><i style="background:var(--brand)"></i>Cobrado</span><span><i style="background:var(--amber)"></i>Prestado</span></div></div>' + areaChart(pm) + '</div>';
+    }
+
+    var due = openLoans().map(function (l) { return { l: l, d: nextDue(l) }; }).filter(function (x) { return x.d; }).sort(function (a, b) { return a.d.date < b.d.date ? -1 : 1; }).slice(0, 5);
+    if (due.length) {
+      h += '<div class="sec"><h2>Próximos vencimientos</h2><a href="#/cobros">Ver todo</a></div><div class="card">';
+      due.forEach(function (x) {
+        h += '<button class="item" data-act="person" data-id="' + x.l.person_id + '">' + av(x.l.person_name) + '<div class="main"><div class="t">' + esc(x.l.person_name) + '</div><div class="s ' + x.d.cls + '">' + esc(x.d.txt) + '</div></div><div class="amt num">' + money(x.l.calculo.total_adeudado) + '<small>#' + x.l.id + '</small></div></button>';
+      });
+      h += '</div>';
+    }
+    var top = r.mayores_deudores || [];
+    if (top.length) {
+      var max = top[0].debe || 1;
+      h += '<div class="sec"><h2>Quién más debe</h2></div><div class="card bars">';
+      top.forEach(function (t) { h += '<div class="bar"><span class="n">' + esc(t.persona) + '</span><span class="track"><span class="fill" style="display:block;width:0" data-w="' + Math.max(4, Math.round(t.debe / max * 100)) + '"></span></span><b class="num">' + money(t.debe) + '</b></div>'; });
+      h += '</div>';
+    }
+    $view.html(h);
+    countUp($('#heroAmt'), r.total_por_cobrar);
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        var fg = document.getElementById('ringFg'); if (fg) { fg.setAttribute('stroke-dashoffset', fg.getAttribute('data-off')); }
+        $('.fill[data-w]').each(function () { this.style.width = this.getAttribute('data-w') + '%'; });
+      });
+    });
+  }
+
+  // ---------- Personas ----------
+  function personRow(p) {
+    var t = p.totales, sub = p.phone ? p.phone : (t.prestamos + (t.prestamos === 1 ? ' préstamo' : ' préstamos'));
+    var amt = t.total_adeudado > 0 ? '<div class="amt num">' + money(t.total_adeudado) + (t.vencidos ? '<small style="color:var(--danger)">vencido</small>' : '<small>debe</small>') + '</div>' : '<span class="tag pagado">Al día</span>';
+    return '<button class="item" data-act="person" data-id="' + p.id + '">' + av(p.name) + '<div class="main"><div class="t">' + esc(p.name) + '</div><div class="s">' + esc(sub) + '</div></div>' + amt + '</button>';
+  }
+  function filtered() {
+    var q = norm(S.q);
+    return S.persons.filter(function (p) {
+      var t = p.totales;
+      if (q && norm(p.name).indexOf(q) === -1 && String(p.phone || '').indexOf(q) === -1) { return false; }
+      if (S.filter === 'deuda') { return t.total_adeudado > 0; }
+      if (S.filter === 'vencidos') { return t.vencidos > 0; }
+      if (S.filter === 'aldia') { return t.total_adeudado === 0; }
+      return true;
+    }).sort(function (a, b) { return b.totales.total_adeudado - a.totales.total_adeudado || a.name.localeCompare(b.name); });
+  }
+  function renderPeopleList() {
+    var l = filtered();
+    $('#plist').html(l.length ? '<div class="card">' + l.map(personRow).join('') + '</div>' : '<div class="empty">' + ic('search') + '<p>Sin resultados</p></div>');
+    $('.fchip').each(function () { $(this).toggleClass('on', $(this).data('val') === S.filter); });
+  }
+  function people() {
+    var c = { all: S.persons.length, deuda: 0, vencidos: 0, aldia: 0 };
+    S.persons.forEach(function (p) { if (p.totales.total_adeudado > 0) { c.deuda++; } else { c.aldia++; } if (p.totales.vencidos > 0) { c.vencidos++; } });
+    function chip(v, l) { return '<button class="fchip" data-act="filter" data-val="' + v + '">' + l + ' · ' + c[v] + '</button>'; }
+    $view.html(appbar('Personas', S.persons.length + ' registradas', '<button class="iconbtn" data-act="newloan" data-name="" aria-label="Nuevo">' + ic('plus') + '</button>') +
+      '<div class="search">' + ic('search') + '<input id="q" type="search" placeholder="Buscar nombre o teléfono" autocomplete="off" value="' + esc(S.q) + '"></div>' +
+      '<div class="filters">' + chip('all', 'Todos') + chip('deuda', 'Con deuda') + chip('vencidos', 'Vencidos') + chip('aldia', 'Al día') + '</div><div id="plist"></div>');
+    renderPeopleList();
+  }
+
+  // ---------- Cobros (pendientes · atrasados · recordatorios) ----------
+  function loanProgress(l) { var c = l.calculo; return Math.min(100, Math.round(c.capital_pagado / l.principal * 100)); }
+  function waUrl(phone, text) {
+    var d = String(phone || '').replace(/\D/g, '');
+    if (d.length < 7) { return ''; }
+    if (d.length === 10) { d = '57' + d; }
+    return 'https://wa.me/' + d + '?text=' + encodeURIComponent(text);
+  }
+  function remCard(r) {
+    var tags = '';
+    if (r.atrasado) { tags += '<span class="tag vencido">Atrasado ' + (r.dias_atraso ? r.dias_atraso + ' d' : '') + '</span> '; }
+    tags += r.sin_abono_mes ? '<span class="tag activo">Sin abono este mes</span>' : '<span class="tag pagado">Abonó ' + money(r.abono_mes) + '</span>';
+    var loans = '';
+    r.prestamos.forEach(function (p) {
+      var q = p.proxima_cuota, extra = q ? 'Cuota ' + q.n + '/' + p.cuotas_total + ' · ' + money(q.restante) + ' · ' + shortDate(q.fecha) : (p.due_date ? 'Vence ' + shortDate(p.due_date) : '');
+      loans += '<div class="lrow rl"><span>#' + p.id + (extra ? ' <small>' + esc(extra) + '</small>' : '') + '</span><b class="num ' + (p.estado === 'vencido' ? 'bad' : '') + '">' + money(p.saldo) + '</b></div>';
+    });
+    var sent = r.enviado ? '<button class="check on" data-act="unsent" data-id="' + r.person_id + '" aria-label="Quitar check">' + ic('check', 'sm') + '</button>' : '<button class="check" data-act="sent" data-id="' + r.person_id + '" aria-label="Marcar como recordado">' + ic('check', 'sm') + '</button>';
+    var wa = r.phone ? '<button class="btn sm primary" data-act="wa" data-id="' + r.person_id + '">' + ic('chat', 'sm') + (r.enviado ? ' Reenviar' : ' WhatsApp') + '</button>' : '<button class="btn sm" data-act="editperson" data-id="' + r.person_id + '">' + ic('phone', 'sm') + ' Agregar teléfono</button>';
+    return '<div class="card loan rem' + (r.enviado ? ' done' : '') + '"><div class="top" data-act="person" data-id="' + r.person_id + '" style="cursor:pointer"><div style="display:flex;gap:10px;align-items:center;min-width:0">' + av(r.name) +
+      '<div style="min-width:0"><h3>' + esc(r.name) + '</h3><div class="meta">' + tags + '</div></div></div><b class="num" style="font-size:1.05rem">' + money(r.total_adeudado) + '</b></div>' + loans +
+      '<div class="lrow" style="justify-content:space-between;align-items:center">' + wa + '<span class="sentl">' + (r.enviado ? 'Recordado ' + esc(shortDate(r.enviado.sent_at)) : 'Sin recordar') + '</span>' + sent + '</div></div>';
+  }
+  function cobros() {
+    var open = openLoans().sort(function (a, b) {
+      var x = a.calculo.estado === 'vencido' ? 0 : 1, y = b.calculo.estado === 'vencido' ? 0 : 1;
+      return x - y || b.calculo.total_adeudado - a.calculo.total_adeudado;
+    });
+    var late = S.rem.filter(function (r) { return r.sin_abono_mes; }), done = S.rem.filter(function (r) { return r.enviado; }).length;
+    var total = open.reduce(function (s, l) { return s + l.calculo.total_adeudado; }, 0);
+    function seg(v, l, n) { return '<button data-act="cobmode" data-val="' + v + '" class="' + (S.cob === v ? 'on' : '') + '">' + l + ' · ' + n + '</button>'; }
+    var h = appbar('Cobros', open.length + ' abiertos · ' + money(total)) + '<div class="seg full">' + seg('pend', 'Pendientes', open.length) + seg('atr', 'Atrasados', late.length) + seg('rec', 'Recordar', S.rem.length) + '</div>';
+
+    if (S.cob === 'pend') {
+      if (!open.length) { h += '<div class="card empty">' + ic('check') + '<p><b>Todo cobrado</b><br>No hay préstamos pendientes.</p></div>'; }
+      open.forEach(function (l) {
+        var c = l.calculo, d = nextDue(l);
+        h += '<div class="card loan"><div class="top" style="cursor:pointer" data-act="person" data-id="' + l.person_id + '"><div style="display:flex;gap:10px;align-items:center;min-width:0">' + av(l.person_name) +
+          '<div style="min-width:0"><h3>' + esc(l.person_name) + '</h3><div class="meta">#' + l.id + ' · ' + esc(l.rate) + '% mensual' + (d ? ' · <span class="' + d.cls + '">' + esc(d.txt) + '</span>' : '') + '</div></div></div><span class="tag ' + esc(c.estado) + '">' + esc(c.estado) + '</span></div>' +
+          '<div class="prog"><i style="width:' + loanProgress(l) + '%"></i></div><div class="meta">Capital pagado ' + loanProgress(l) + '% · ' + money(c.capital_pagado) + ' de ' + money(l.principal) + pendingTag(l) + '</div>' +
+          '<div class="lrow" style="justify-content:space-between;align-items:center"><b class="num" style="font-size:1.15rem">' + money(c.total_adeudado) + '</b><button class="btn sm primary" data-act="pay" data-id="' + l.id + '">Abonar</button></div></div>';
+      });
+    } else if (S.cob === 'atr') {
+      h += '<p class="hint">Personas con deuda que <b>no han abonado este mes</b>. Primero los atrasados.</p>';
+      h += late.length ? late.map(remCard).join('') : '<div class="card empty">' + ic('check') + '<p><b>Nadie sin abono</b><br>Todos los deudores abonaron este mes.</p></div>';
+    } else {
+      var pct = S.rem.length ? Math.round(done / S.rem.length * 100) : 0;
+      h += '<div class="card" style="padding:12px 14px;margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:.86rem"><b>Recordados este mes</b><span class="num">' + done + ' de ' + S.rem.length + '</span></div><div class="prog" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>';
+      h += S.rem.length ? S.rem.map(remCard).join('') : '<div class="card empty">' + ic('check') + '<p><b>Nadie te debe</b></p></div>';
+    }
+    $view.html(h);
+  }
+
+  // ---------- Detalle de persona ----------
+  function personActions(p) {
+    return waUrl(p.phone, 'x') ? '<button class="btn sm" data-act="wa" data-id="' + p.id + '">' + ic('chat', 'sm') + ' WhatsApp</button><a class="btn sm" href="tel:' + esc(String(p.phone).replace(/\D/g, '')) + '">' + ic('phone', 'sm') + ' Llamar</a>' : '';
+  }
+  function loanCard(l) {
+    var c = l.calculo, d = nextDue(l);
+    var h = '<div class="card loan"><div class="top"><div><h3>' + money(l.principal) + ' · ' + esc(l.rate) + '% mensual</h3><div class="meta">#' + l.id + ' · desde ' + esc(shortDate(l.start_date)) + (d ? ' · <span class="' + d.cls + '">' + esc(d.txt) + '</span>' : '') + pendingTag(l) + '</div></div><span class="tag ' + esc(c.estado) + '">' + esc(c.estado) + '</span></div>' +
+      '<div class="prog"><i style="width:' + loanProgress(l) + '%"></i></div><div class="meta">Capital pagado ' + loanProgress(l) + '%</div>' +
+      '<div class="grid3"><div><small>Capital</small><b class="num">' + money(c.capital_pendiente) + '</b></div><div><small>Intereses</small><b class="num">' + money(c.interes_pendiente) + '</b></div><div><small>' + (c.proximo_cobro ? 'Interés ' + esc(shortDate(c.proximo_cobro)) : 'Interés mes') + '</small><b class="num">' + money(c.interes_mes) + '</b></div></div>' +
+      (l.notes ? '<div class="meta">' + esc(l.notes) + '</div>' : '');
+    if (c.cuotas_total > 0) {
+      h += '<details class="plan"' + (c.cuota_vencida ? ' open' : '') + '><summary>Plan de cuotas · ' + c.cuotas_pagadas + ' de ' + c.cuotas_total + ' pagadas</summary>';
+      c.cuotas.forEach(function (q) {
+        h += '<div class="cuota ' + esc(q.estado) + '"><span class="n">' + q.n + '</span><span class="f">' + esc(shortDate(q.fecha)) + '</span><b class="num">' + money(q.monto) + '</b><span class="tag ' + (q.estado === 'vencida' ? 'vencido' : q.estado === 'pagada' ? 'pagado' : 'activo') + '">' + esc(q.estado) + '</span></div>';
+      });
+      h += '<div class="meta">Cada cuota = capital + interés del mes completo. Es un estimado: cambia si abonas distinto.</div></details>';
+    }
+    if ((l.abonos || []).length) {
+      h += '<div class="tl">';
+      l.abonos.forEach(function (a) { h += '<div class="ev"><div><b class="num">' + money(a.amount) + '</b> <span>' + esc(shortDate(a.paid_at)) + (a.note ? ' · ' + esc(a.note) : '') + '</span></div><a href="#" data-act="delpay" data-id="' + a.id + '">quitar</a></div>'; });
+      h += '</div>';
+    }
+    return h + '<div class="lrow"><button class="btn sm primary" data-act="pay" data-id="' + l.id + '">' + ic('plus', 'sm') + ' Abono</button><button class="btn sm" data-act="editloan" data-id="' + l.id + '">' + ic('edit', 'sm') + ' Editar</button><button class="btn sm danger" data-act="delloan" data-id="' + l.id + '">' + ic('trash', 'sm') + '</button></div></div>';
+  }
+  function drawPerson(p, loans) {
+    var t = p.totales;
+    var h = '<div class="appbar"><button class="iconbtn" data-act="back" aria-label="Volver">' + ic('back') + '</button><button class="iconbtn" data-act="editperson" data-id="' + p.id + '" aria-label="Editar">' + ic('edit') + '</button></div>' +
+      '<div class="phead">' + av(p.name, 'lg') + '<h1>' + esc(p.name) + '</h1><div class="meta" style="color:var(--muted)">' + esc(p.phone || 'Sin teléfono') + '</div>' +
+      '<div class="debt num ' + (t.total_adeudado > 0 ? '' : 'zero') + '">' + (t.total_adeudado > 0 ? money(t.total_adeudado) : 'Al día') + '</div>' +
+      '<div class="meta" style="color:var(--muted)">Capital ' + money(t.capital_pendiente) + ' · Intereses ' + money(t.interes_pendiente) + ' · Pagado ' + money(t.total_pagado) + '</div></div>' +
+      '<div class="actions">' + personActions(p) + '<button class="btn sm primary" data-act="newloan" data-name="' + esc(p.name) + '">' + ic('plus', 'sm') + ' Préstamo</button></div>';
+    if (p.notes) { h += '<div class="card" style="padding:12px 14px;margin:12px 0;color:var(--muted)">' + esc(p.notes) + '</div>'; }
+    h += '<div class="sec"><h2>Préstamos</h2></div>';
+    h += loans.length ? loans.map(loanCard).join('') : '<div class="card empty">' + ic('coins') + '<p>Sin préstamos</p><button class="btn danger sm" data-act="delperson" data-id="' + p.id + '">Eliminar persona</button></div>';
+    $view.html(h);
+  }
+  function personView(id) {
+    skeleton();
+    api('GET', 'persons/' + id).done(function (d) {
+      var p = d.persona, ovl = {};
+      S.loans.forEach(function (l) { ovl[l.id] = l; });
+      p.prestamos.forEach(function (l) { if (ovl[l.id] && ovl[l.id].pend) { l.pend = ovl[l.id].pend; l.calculo.total_adeudado = ovl[l.id].calculo.total_adeudado; } });
+      var sp = S.persons.filter(function (x) { return x.id === id; })[0];
+      if (sp) { p.totales.total_adeudado = sp.totales.total_adeudado; p.phone = sp.phone; p.name = sp.name; }
+      drawPerson(p, p.prestamos);
+    }).fail(function (xhr) {
+      // Sin detalle guardado: se arma con la lista general (sin historial de abonos)
+      var sp = S.persons.filter(function (x) { return x.id === id; })[0];
+      if (isNetFail(xhr) && sp) {
+        var ls = S.loans.filter(function (l) { return l.person_id === id; }), t = { capital_pendiente: 0, interes_pendiente: 0, total_adeudado: 0, total_pagado: 0 };
+        ls.forEach(function (l) { t.capital_pendiente += l.calculo.capital_pendiente; t.interes_pendiente += l.calculo.interes_pendiente; t.total_adeudado += l.calculo.total_adeudado; t.total_pagado += l.calculo.total_pagado; });
+        drawPerson($.extend({}, sp, { totales: t }), ls);
+      } else { fail(xhr); location.hash = '#/personas'; }
+    });
+  }
+
+  // ---------- Yo (dinero propio) ----------
+  var MV_ICON = { ingreso: ['arrow-down', 'ok'], gasto: ['arrow-up', 'bad'], transferencia: ['swap', 'brand'], prestamo: ['coins', 'amb'], abono: ['check', 'ok'] };
+  var MV_LABEL = { ingreso: 'Ingreso', gasto: 'Gasto', transferencia: 'Transferencia', prestamo: 'Préstamo', abono: 'Abono' };
+
+  // Superpone movimientos guardados sin conexión: aparecen con ⏳ y ya mueven saldos y totales del mes
+  function overlayYo(y, mv, accounts) {
+    var byId = {}, m = y.mes_resumen;
+    accounts.forEach(function (a) { byId[a.id] = a; });
+    var gone = {};
+    outbox().forEach(function (op) {
+      var d = op.data || {}, seg = op.route.split('/');
+      if (op.method === 'DELETE' && seg[0] === 'movements') { gone[seg[1]] = true; return; }
+      if (op.method !== 'POST' || seg[0] !== 'movements') { return; }
+      var amt = digits(d.amount), date = d.moved_at || today();
+      function leg(accId, dir, kind) {
+        var a = byId[accId]; if (!a) { return; }
+        a.saldo += dir === 'in' ? amt : -amt;
+        if (date.slice(0, 7) === S.month) { mv.unshift({ id: 'p' + op.id, pend: true, dir: dir, kind: kind, amount: amt, category: d.category || null, note: d.note || null, account_name: a.name, moved_at: date }); }
+      }
+      if (d.kind === 'transferencia') { leg(parseInt(d.from_account_id, 10), 'out', 'transferencia'); leg(parseInt(d.to_account_id, 10), 'in', 'transferencia'); var fee = digits(d.fee); if (fee && byId[d.from_account_id]) { byId[d.from_account_id].saldo -= fee; m.gastos += fee; } }
+      else { leg(parseInt(d.account_id, 10), d.kind === 'ingreso' ? 'in' : 'out', d.kind); if (date.slice(0, 7) === S.month) { if (d.kind === 'ingreso') { m.ingresos += amt; } else { m.gastos += amt; } } }
+    });
+    var out = mv.filter(function (x) { return !gone[x.id]; });
+    m.neto = m.ingresos + m.cobrado - m.gastos - m.prestado;
+    var cash = 0, debt = 0;
+    accounts.forEach(function (a) { if (a.kind === 'tarjeta' && a.saldo < 0) { debt += -a.saldo; a.deuda = -a.saldo; } else { cash += a.saldo; if (a.kind === 'tarjeta') { a.deuda = 0; } } });
+    y.disponible = cash; y.deuda_tarjetas = debt; y.patrimonio = cash - debt + y.por_cobrar;
+    return out;
+  }
+  function yo() {
+    skeleton();
+    $.when(api('GET', 'finance&month=' + S.month), api('GET', 'movements&month=' + S.month), api('GET', 'accounts')).done(function (a, b, c) {
+      var y = a[0].yo, m = y.mes_resumen, accounts = c[0].cuentas;
+      var mv = overlayYo(y, b[0].movimientos.slice(), accounts);
+      S.accounts = accounts;
+      var h = appbar('Yo', 'Control de tu dinero', '<button class="iconbtn" data-act="newacc" aria-label="Nueva cuenta">' + ic('plus') + '</button><a class="iconbtn" href="#/mas" aria-label="Más">' + ic('grid') + '</a>');
+      h += '<section class="hero"><div class="lbl">Patrimonio neto</div><div class="big num" id="heroAmt">' + money(0) + '</div><div class="row"><div class="pills"><span class="pill">Disponible <b class="num">' + money(y.disponible) + '</b></span><span class="pill">Por cobrar <b class="num">' + money(y.por_cobrar) + '</b></span>' + (y.deuda_tarjetas ? '<span class="pill">Deuda TC <b class="num">' + money(y.deuda_tarjetas) + '</b></span>' : '') + '</div></div></section>';
+      h += '<div class="quick three"><button class="btn" data-act="mv" data-kind="gasto">' + ic('arrow-up', 'sm') + ' Gasto</button><button class="btn" data-act="mv" data-kind="ingreso">' + ic('arrow-down', 'sm') + ' Ingreso</button><button class="btn" data-act="transfer">' + ic('swap', 'sm') + ' Transferir</button></div>';
+
+      h += '<div class="sec"><h2>Cuentas</h2><button class="lnk" data-act="newacc">+ Nueva</button></div><div class="card">';
+      accounts.forEach(function (ac) {
+        var tc = ac.kind === 'tarjeta', sub = tc ? (ac.cupo_disponible != null ? 'Cupo disponible ' + money(ac.cupo_disponible) : 'Tarjeta') : ac.kind;
+        var amt = tc && ac.deuda > 0 ? '<div class="amt num" style="color:var(--danger)">-' + money(ac.deuda) + '<small>debes</small></div>' : '<div class="amt num">' + money(ac.saldo) + '<small>saldo</small></div>';
+        h += '<button class="item" data-act="editacc" data-id="' + ac.id + '">' + chipIcon(tc ? 'card' : 'wallet', tc ? 'amb' : 'brand') + '<div class="main"><div class="t">' + esc(ac.name) + '</div><div class="s">' + esc(sub) + '</div></div>' + amt + '</button>';
+      });
+      h += '</div>';
+
+      h += '<div class="sec"><h2>' + esc(monthLabel(S.month)) + '</h2><span><button class="iconbtn sm" data-act="mprev" aria-label="Mes anterior">' + ic('back', 'sm') + '</button> <button class="iconbtn sm" data-act="mnext" aria-label="Mes siguiente" style="transform:scaleX(-1)">' + ic('back', 'sm') + '</button></span></div>';
+      h += '<div class="kpis">' + kpi('arrow-down', 'ok', money(m.ingresos), 'Ingresos') + kpi('arrow-up', 'bad', money(m.gastos), 'Gastos') + kpi('coins', 'amb', money(m.prestado), 'Prestado') + kpi('check', 'brand', money(m.cobrado), 'Cobrado') + '</div>';
+      h += '<div class="card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center"><span style="color:var(--muted)">Flujo neto del mes</span><b class="num" style="font-size:1.1rem;color:' + (m.neto >= 0 ? 'var(--ok)' : 'var(--danger)') + '">' + money(m.neto) + '</b></div>';
+
+      var cats = y.gastos_por_categoria || [];
+      if (cats.length) {
+        var max = cats[0].total || 1;
+        h += '<div class="sec"><h2>Gastos por categoría</h2></div><div class="card bars">';
+        cats.forEach(function (t) { h += '<div class="bar"><span class="n">' + esc(t.categoria) + '</span><span class="track"><span class="fill" style="display:block;width:0" data-w="' + Math.max(4, Math.round(t.total / max * 100)) + '"></span></span><b class="num">' + money(t.total) + '</b></div>'; });
+        h += '</div>';
+      }
+      h += '<div class="sec"><h2>Movimientos</h2></div>';
+      if (!mv.length) { h += '<div class="card empty">' + ic('wallet') + '<p>Sin movimientos este mes</p></div>'; }
+      else {
+        h += '<div class="card">';
+        mv.forEach(function (x) {
+          var i = MV_ICON[x.kind] || ['coins', 'brand'], inn = x.dir === 'in', del = !x.pend && (x.kind === 'ingreso' || x.kind === 'gasto' || x.kind === 'transferencia');
+          h += '<div class="item" style="cursor:default">' + chipIcon(i[0], i[1]) + '<div class="main"><div class="t">' + esc(x.note || x.category || MV_LABEL[x.kind]) + (x.pend ? '<span class="pendtag">⏳ por sincronizar</span>' : '') + '</div><div class="s">' + esc(x.account_name) + ' · ' + esc(shortDate(x.moved_at)) + (x.category ? ' · ' + esc(x.category) : '') + '</div></div>' +
+            '<div class="amt num" style="color:' + (inn ? 'var(--ok)' : 'var(--ink)') + '">' + (inn ? '+' : '-') + money(x.amount) + (del ? '<small><a href="#" data-act="delmv" data-id="' + x.id + '" style="color:var(--danger)">quitar</a></small>' : '<small>' + esc(MV_LABEL[x.kind]) + '</small>') + '</div></div>';
+        });
+        h += '</div>';
+      }
+      $view.html(h);
+      countUp($('#heroAmt'), y.patrimonio);
+      requestAnimationFrame(function () { requestAnimationFrame(function () { $('.fill[data-w]').each(function () { this.style.width = this.getAttribute('data-w') + '%'; }); }); });
+    }).fail(function (xhr) { noData(xhr); });
+  }
+
+  // ---------- Más ----------
+  function theme() { try { return localStorage.getItem('cobro.theme') || 'auto'; } catch (e) { return 'auto'; } }
+  function setTheme(t) {
+    try { localStorage.setItem('cobro.theme', t); } catch (e) { /* sin almacenamiento */ }
+    if (t === 'auto') { document.documentElement.removeAttribute('data-theme'); } else { document.documentElement.setAttribute('data-theme', t); }
+  }
+  function standalone() { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; }
+  function row(icon, t, s, act) { return '<button class="item" data-act="' + act + '">' + chipIcon(icon, '') + '<div class="main"><div class="t">' + t + '</div><div class="s">' + s + '</div></div>' + ic('chevron', 'sm') + '</button>'; }
+  function more() {
+    var t = theme(), n = outbox().length;
+    function seg(v, l) { return '<button data-act="theme" data-val="' + v + '" class="' + (t === v ? 'on' : '') + '">' + l + '</button>'; }
+    var h = appbar('Más', 'Ajustes y herramientas') + '<div class="card">' +
+      '<div class="item" style="cursor:default">' + chipIcon('moon', '') + '<div class="main"><div class="t">Tema</div></div><div class="seg">' + seg('auto', 'Auto') + seg('light', 'Claro') + seg('dark', 'Oscuro') + '</div></div>' +
+      row('refresh', 'Sincronización', n ? n + ' cambio(s) por sincronizar' : 'Todo al día', 'outbox') +
+      row('upload', 'Importar préstamos', 'Pega un JSON (WhatsApp u otros sistemas)', 'import') +
+      row('shield', 'Backup ahora', 'Comprimido y cifrado → correo / Drive', 'backup');
+    if (!standalone()) {
+      if (S.deferred) { h += row('download', 'Instalar app', 'Ábrela como una app en tu pantalla de inicio', 'install'); }
+      else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) { h += row('download', 'Instalar app', 'En Safari: Compartir → Añadir a pantalla de inicio', 'iosinstall'); }
+    }
+    h += row('logout', 'Cerrar sesión', 'Salir y borrar los datos guardados de este teléfono', 'logout') + '</div><div class="ver">Cobro · PWA</div>';
+    $view.html(h);
+  }
+
+  // ---------- Formularios ----------
+  function field(id, label, val, type, extra) { return '<label for="' + id + '">' + esc(label) + '</label><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(val) + '" ' + (extra || '') + '>'; }
+  function select(id, label, options) { return '<label for="' + id + '">' + esc(label) + '</label><select id="' + id + '">' + options + '</select>'; }
+  function v(id) { return $.trim($('#' + id).val()); }
+
+  function loanForm(opts) {
+    var l = opts.loan || {}, h = '', per = l.periodicity || (opts.loan ? '0' : 'mensual'), n = l.installments || (opts.loan ? '' : DEF_N.mensual);
+    if (!opts.loan) {
+      h += field('f_name', 'Persona (si no existe, se crea)', opts.name || '', 'text', 'list="plnames" autocomplete="off" autocapitalize="words"') +
+        '<datalist id="plnames">' + S.persons.map(function (p) { return '<option value="' + esc(p.name) + '">'; }).join('') + '</datalist>' + field('f_phone', 'Teléfono (opcional)', '', 'tel');
+    }
+    function popt(val, lbl) { return '<option value="' + val + '"' + (per === val ? ' selected' : '') + '>' + lbl + '</option>'; }
+    h += field('f_amount', 'Monto prestado (COP)', l.principal ? num(l.principal) : '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') +
+      field('f_rate', 'Interés mensual %', l.rate != null ? l.rate : '', 'text', 'inputmode="decimal" placeholder="0"') +
+      field('f_start', 'Fecha del préstamo', l.start_date || today(), 'date') +
+      '<div class="two"><div>' + select('f_per', 'Pago en cuotas', popt('mensual', 'Mensuales') + popt('quincenal', 'Quincenales') + popt('semanal', 'Semanales') + popt('0', 'Sin cuotas')) + '</div><div>' + field('f_n', '# de cuotas', n, 'text', 'inputmode="numeric" placeholder="2"') + '</div></div>' +
+      '<div class="hintline" id="f_hint"></div>' +
+      '<div id="f_duewrap" style="display:none">' + field('f_due', 'Vence (sin cuotas)', l.due_date || '', 'date') + '</div>' +
+      select('f_src', 'Fuente del dinero', accOptions(l.account_id != null ? l.account_id : (opts.loan ? '' : S.lastSrc), 'No registrada')) +
+      '<label for="f_notes">Notas</label><textarea id="f_notes" rows="2">' + esc(l.notes || '') + '</textarea>';
+    return Sheet.fire({
+      title: opts.loan ? 'Editar préstamo' : 'Nuevo préstamo', html: h, showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      didOpen: function () {
+        function hint() {
+          var p = $('#f_per').val(), cnt = parseInt($('#f_n').val(), 10);
+          $('#f_duewrap').toggle(p === '0'); $('#f_n').prop('disabled', p === '0');
+          var end = p === '0' ? '' : planEnd($('#f_start').val(), cnt, p);
+          $('#f_hint').text(end ? 'Termina el ' + shortDate(end) + ' · el interés se cobra por mes completo' : (p === '0' ? 'Sin cuotas: se cobra al vencimiento' : ''));
+        }
+        $('#f_per').on('change', function () { if (this.value !== '0') { $('#f_n').val(DEF_N[this.value]); } hint(); });
+        $('#f_n, #f_start').on('input change', hint); hint();
+      },
+      preConfirm: function () {
+        var p = v('f_per'), d = { principal: v('f_amount'), rate: v('f_rate') || 0, start_date: v('f_start'), notes: v('f_notes') || null, account_id: v('f_src') || null };
+        if (p === '0') { d.installments = 0; d.due_date = v('f_due') || null; }
+        else { d.periodicity = p; d.installments = parseInt(v('f_n'), 10) || DEF_N[p]; }
+        if (!opts.loan) { d.person_name = v('f_name'); d.phone = v('f_phone'); if (!d.person_name) { Swal.showValidationMessage('Falta el nombre'); return false; } }
+        if (!d.principal) { Swal.showValidationMessage('Falta el monto'); return false; }
+        S.lastSrc = d.account_id || '';
+        return d;
+      }
+    });
+  }
+  function newLoan(name) {
+    loanForm({ name: name }).then(function (r) {
+      if (!r.isConfirmed) { return; }
+      api('POST', 'loans', r.value).done(function (d) {
+        toast(d.texto);
+        if (d.pendiente || !d.prestamo) { return; }
+        location.hash = '#/persona/' + d.prestamo.person_id; reload();
+      }).fail(fail);
+    });
+  }
+  function pay(loanId) {
+    var loan = S.loans.filter(function (x) { return x.id === loanId; })[0];
+    Sheet.fire({
+      title: 'Registrar abono', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      html: (loan ? '<p class="hint" style="margin:0 0 6px">Debe <b>' + money(loan.calculo.total_adeudado) + '</b>. Se paga primero el interés; si ya está pagado, va a capital.</p>' : '') +
+        field('p_amount', 'Monto (COP)', '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') + field('p_date', 'Fecha', today(), 'date') +
+        select('p_dst', 'Entra a', accOptions((loan && loan.account_id) || S.lastDst, 'No registrar')) + field('p_note', 'Nota (opcional)', ''),
+      preConfirm: function () {
+        if (!v('p_amount')) { Swal.showValidationMessage('Falta el monto'); return false; }
+        S.lastDst = v('p_dst') || '';
+        return { loan_id: loanId, amount: v('p_amount'), paid_at: v('p_date'), note: v('p_note') || null, account_id: v('p_dst') || null };
+      }
+    }).then(function (r) {
+      if (!r.isConfirmed) { return; }
+      api('POST', 'payments', r.value).done(function (d) {
+        Sheet.fire({ title: d.pendiente ? 'Guardado sin conexión' : 'Abono registrado', confirmButtonText: 'Listo', html: '<p>' + esc(d.texto) + '</p>' });
+        reload();
+      }).fail(fail);
+    });
+  }
+  function quickPay() {
+    var open = openLoans();
+    if (!open.length) { toast('No hay préstamos abiertos', 'info'); return; }
+    var opts = {};
+    open.forEach(function (l) { opts[l.id] = l.person_name + ' · #' + l.id + ' · debe ' + money(l.calculo.total_adeudado); });
+    Sheet.fire({ title: '¿Quién abonó?', input: 'select', inputOptions: opts, showCancelButton: true, confirmButtonText: 'Continuar', cancelButtonText: 'Cancelar' })
+      .then(function (r) { if (r.isConfirmed) { pay(parseInt(r.value, 10)); } });
+  }
+
+  var CATS = {
+    gasto: ['Préstamos anteriores', 'Costos financieros', 'Comida', 'Transporte', 'Servicios', 'Arriendo', 'Salud', 'Otros'],
+    ingreso: ['Sueldo', 'Ventas', 'Cobro de préstamos', 'Otros']
+  };
+  function mvForm(kind) {
+    if (!S.accounts.length) { toast('Crea primero una cuenta', 'info'); return; }
+    Sheet.fire({
+      title: kind === 'gasto' ? 'Registrar gasto' : 'Registrar ingreso', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      html: select('m_acc', kind === 'gasto' ? 'Sale de' : 'Entra a', accOptions(S.lastSrc || S.accounts[0].id)) + field('m_amount', 'Monto (COP)', '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') +
+        field('m_cat', 'Categoría', '', 'text', 'list="catlist" autocomplete="off"') + '<datalist id="catlist">' + CATS[kind].map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>' +
+        field('m_date', 'Fecha', today(), 'date') + field('m_note', 'Nota (opcional)', ''),
+      preConfirm: function () {
+        if (!v('m_amount')) { Swal.showValidationMessage('Falta el monto'); return false; }
+        return { kind: kind, account_id: v('m_acc'), amount: v('m_amount'), category: v('m_cat') || null, moved_at: v('m_date'), note: v('m_note') || null };
+      }
+    }).then(function (r) {
+      if (!r.isConfirmed) { return; }
+      S.lastSrc = r.value.account_id;
+      api('POST', 'movements', r.value).done(function (d) { toast(d.texto); yo(); }).fail(fail);
+    });
+  }
+  function transferForm() {
+    if (S.accounts.length < 2) { toast('Necesitas al menos 2 cuentas (p. ej. tu tarjeta y Efectivo)', 'info'); return; }
+    var card = S.accounts.filter(function (a) { return a.kind === 'tarjeta'; })[0], cash = S.accounts.filter(function (a) { return a.kind !== 'tarjeta'; })[0];
+    Sheet.fire({
+      title: 'Transferir / avance de tarjeta', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      html: '<p class="hint" style="margin:0 0 6px">Un avance de la tarjeta: sale de la TC (sube tu deuda) y entra a Efectivo o tu banco.</p>' +
+        select('t_from', 'Desde', accOptions(card ? card.id : S.accounts[0].id)) + select('t_to', 'Hacia', accOptions(cash ? cash.id : S.accounts[1].id)) +
+        field('t_amount', 'Monto (COP)', '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') + field('t_fee', 'Comisión del avance (opcional)', '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') +
+        field('t_date', 'Fecha', today(), 'date') + field('t_note', 'Nota (opcional)', ''),
+      preConfirm: function () {
+        if (!v('t_amount')) { Swal.showValidationMessage('Falta el monto'); return false; }
+        if (v('t_from') === v('t_to')) { Swal.showValidationMessage('Elige cuentas distintas'); return false; }
+        return { kind: 'transferencia', from_account_id: v('t_from'), to_account_id: v('t_to'), amount: v('t_amount'), fee: v('t_fee') || null, moved_at: v('t_date'), note: v('t_note') || null };
+      }
+    }).then(function (r) {
+      if (!r.isConfirmed) { return; }
+      api('POST', 'movements', r.value).done(function (d) { toast(d.texto); yo(); }).fail(fail);
+    });
+  }
+  function accForm(a) {
+    var isNew = !a;
+    function kopt(k, l) { return '<option value="' + k + '"' + ((a ? a.kind : 'efectivo') === k ? ' selected' : '') + '>' + l + '</option>'; }
+    return Sheet.fire({
+      title: isNew ? 'Nueva cuenta' : 'Editar cuenta', showCancelButton: true, showDenyButton: !isNew, denyButtonText: 'Eliminar', confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      html: field('a_name', 'Nombre (ej. TC Visa, Bancolombia)', a ? a.name : '', 'text', 'autocapitalize="words"') +
+        select('a_kind', 'Tipo', kopt('efectivo', 'Efectivo') + kopt('banco', 'Banco') + kopt('tarjeta', 'Tarjeta de crédito') + kopt('otro', 'Otro')) +
+        field('a_open', 'Saldo inicial (negativo si ya debes)', a ? num(a.opening) : '', 'text', 'inputmode="text" class="js-signed" placeholder="0"') +
+        field('a_limit', 'Cupo (solo tarjetas)', a && a.credit_limit ? num(a.credit_limit) : '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"'),
+      preConfirm: function () {
+        if (!v('a_name')) { Swal.showValidationMessage('Falta el nombre'); return false; }
+        var raw = v('a_open'), neg = raw.indexOf('-') !== -1;
+        return { person_name: v('a_name'), kind: v('a_kind'), opening: (neg ? -1 : 1) * digits(raw), credit_limit: v('a_limit') || null };
+      }
+    });
+  }
+
+  // ---------- Acciones ----------
+  function openWa(pid) {
+    var r = remOf(pid), p = S.persons.filter(function (x) { return x.id === pid; })[0];
+    var url = r ? waUrl(r.phone, r.mensaje) : (p ? waUrl(p.phone, 'Hola ' + String(p.name).split(' ')[0]) : '');
+    if (!url) { toast('Esta persona no tiene teléfono', 'info'); return; }
+    window.open(url, '_blank', 'noopener');
+    if (r && !r.enviado) { api('POST', 'reminders', { person_id: pid }).done(function () { reload(); }).fail(fail); }
+  }
+  var actions = {
+    person: function ($b) { location.hash = '#/persona/' + $b.data('id'); },
+    back: function () { if (history.length > 1) { history.back(); } else { location.hash = '#/personas'; } },
+    refresh: function () { reload().done(function () { if (net === 'ok') { toast('Actualizado'); sync(); } else { toast('Sin conexión: mostrando datos guardados', 'info'); } }); },
+    newloan: function ($b) { newLoan($b.data('name') || ''); },
+    quickpay: quickPay,
+    pay: function ($b) { pay($b.data('id')); },
+    filter: function ($b) { S.filter = $b.data('val'); renderPeopleList(); },
+    cobmode: function ($b) { S.cob = $b.data('val'); cobros(); },
+    gorec: function () { S.cob = 'atr'; if (location.hash === '#/cobros') { cobros(); } else { location.hash = '#/cobros'; } },
+    wa: function ($b) { openWa(parseInt($b.data('id'), 10)); },
+    sent: function ($b) { api('POST', 'reminders', { person_id: $b.data('id') }).done(function () { reload(); }).fail(fail); },
+    unsent: function ($b) { api('DELETE', 'reminders/' + $b.data('id')).done(function () { reload(); }).fail(fail); },
+    theme: function ($b) { setTheme($b.data('val')); more(); },
+    outbox: showOutbox,
+    dropop: function ($b) { var id = String($b.data('id')); saveOutbox(outbox().filter(function (x) { return x.id !== id; })); Swal.close(); reload(); showOutbox(); },
+    mv: function ($b) { mvForm($b.data('kind')); },
+    transfer: transferForm,
+    mprev: function () { S.month = shiftMonth(S.month, -1); yo(); },
+    mnext: function () { S.month = shiftMonth(S.month, 1); yo(); },
+    delmv: function ($b) { var id = $b.data('id'); danger('¿Quitar movimiento?', 'Se actualizará el saldo de la cuenta.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'movements/' + id).done(yo).fail(fail); } }); },
+    newacc: function () { accForm(null).then(function (r) { if (r.isConfirmed) { api('POST', 'accounts', r.value).done(function (d) { toast(d.pendiente ? d.texto : 'Cuenta creada'); yo(); }).fail(fail); } }); },
+    editacc: function ($b) {
+      var id = $b.data('id'), a = S.accounts.filter(function (x) { return x.id === id; })[0];
+      if (!a) { return; }
+      accForm(a).then(function (r) {
+        if (r.isConfirmed) { api('PUT', 'accounts/' + id, r.value).done(function () { toast('Guardado'); yo(); }).fail(fail); }
+        else if (r.isDenied) { danger('¿Eliminar cuenta?', 'Solo se puede si no tiene movimientos ni préstamos.').then(function (d) { if (d.isConfirmed) { api('DELETE', 'accounts/' + id).done(function () { toast('Eliminada'); yo(); }).fail(fail); } }); }
+      });
+    },
+    delpay: function ($b) { var id = $b.data('id'); danger('¿Quitar abono?', 'Se recalculará el saldo.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'payments/' + id).done(reload).fail(fail); } }); },
+    delloan: function ($b) { var id = $b.data('id'); danger('¿Eliminar préstamo?', 'Se borran también sus abonos y sus movimientos de dinero.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'loans/' + id).done(reload).fail(fail); } }); },
+    delperson: function ($b) { var id = $b.data('id'); danger('¿Eliminar persona?', 'No tiene préstamos.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'persons/' + id).done(function () { location.hash = '#/personas'; reload(); }).fail(fail); } }); },
+    editloan: function ($b) {
+      var id = $b.data('id');
+      api('GET', 'loans/' + id).done(function (d) {
+        loanForm({ loan: d.prestamo }).then(function (r) { if (r.isConfirmed) { api('PUT', 'loans/' + id, r.value).done(function () { toast('Guardado'); reload(); }).fail(fail); } });
+      }).fail(fail);
+    },
+    editperson: function ($b) {
+      var id = $b.data('id'), p = S.persons.filter(function (x) { return x.id === id; })[0];
+      if (!p) { return; }
+      Sheet.fire({
+        title: 'Editar persona', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+        html: field('e_name', 'Nombre', p.name, 'text', 'autocapitalize="words"') + field('e_phone', 'Teléfono', p.phone || '', 'tel') + '<label for="e_notes">Notas</label><textarea id="e_notes" rows="3">' + esc(p.notes || '') + '</textarea>',
+        preConfirm: function () { return { person_name: v('e_name'), phone: v('e_phone') || null, notes: v('e_notes') || null }; }
+      }).then(function (r) { if (r.isConfirmed) { api('PUT', 'persons/' + id, r.value).done(function () { toast('Guardado'); reload(); }).fail(fail); } });
+    },
+    backup: function () {
+      Sheet.fire({ title: 'Creando backup…', didOpen: function () { Swal.showLoading(); }, allowOutsideClick: false, showConfirmButton: false });
+      api('POST', 'backup').done(function (d) {
+        var b = d.backup;
+        Sheet.fire({ title: b.errores.length ? 'Backup con avisos' : 'Backup listo', confirmButtonText: 'Listo', html: '<p>' + esc(b.archivo) + '<br><span style="color:var(--muted)">' + esc(b.bytes) + ' bytes' + (b.cifrado ? ' · cifrado' : '') + '</span></p><p>Correo: <b>' + (b.correo ? 'enviado' : 'no') + '</b> · Drive: <b>' + (b.drive ? 'subido' : 'no') + '</b></p>' + (b.errores.length ? '<p style="color:var(--danger);font-size:.85rem">' + esc(b.errores.join('; ')) + '</p>' : '') });
+      }).fail(function (xhr) { Swal.close(); fail(xhr); });
+    },
+    import: function () {
+      Sheet.fire({
+        title: 'Importar préstamos', showCancelButton: true, confirmButtonText: 'Importar', cancelButtonText: 'Cancelar',
+        html: '<p style="color:var(--muted);font-size:.85rem;margin:0 0 6px">Pega un JSON con <code>items</code>. Con <b>ref</b> único puedes repetirlo sin duplicar.</p><textarea id="imp" rows="9" style="font-family:monospace;font-size:.8rem" placeholder=\'{"items":[{"person_name":"Ana","principal":300000,"rate":8,"start_date":"2025-11-01","ref":"wa-001"}]}\'></textarea>',
+        preConfirm: function () { try { return JSON.parse($('#imp').val()); } catch (e) { Swal.showValidationMessage('JSON inválido'); return false; } }
+      }).then(function (r) {
+        if (!r.isConfirmed) { return; }
+        api('POST', 'import', r.value).done(function (d) {
+          Sheet.fire({ title: d.ok ? 'Importado' : 'Revisa los errores', confirmButtonText: 'Listo', html: '<p>' + esc(d.texto) + '</p>' + (d.errores ? '<pre style="font-size:.78rem;white-space:pre-wrap">' + esc(JSON.stringify(d.errores, null, 1)) + '</pre>' : '') });
+          if (d.ok) { reload(); }
+        }).fail(fail);
+      });
+    },
+    install: function () { if (S.deferred) { S.deferred.prompt(); S.deferred = null; } },
+    iosinstall: function () { Sheet.fire({ title: 'Instalar en iPhone', confirmButtonText: 'Entendido', html: '<p>Abre esta página en <b>Safari</b>, toca <b>Compartir</b> y luego <b>Añadir a pantalla de inicio</b>.</p>' }); },
+    logout: function () {
+      var n = outbox().length;
+      function go() { api('POST', 'logout').always(function () { Store.clear(); S.loaded = false; $view.html(''); renderBanner(); login(); }); }
+      if (n) { danger('Hay ' + n + ' cambio(s) sin sincronizar', 'Si sales ahora se perderán.', 'Salir y perderlos').then(function (r) { if (r.isConfirmed) { go(); } }); } else { go(); }
+    }
+  };
+
+  // Menú del botón "+"
+  var MENU = {
+    loan: function () { newLoan(''); }, pay: quickPay,
+    gasto: function () { mvForm('gasto'); }, ingreso: function () { mvForm('ingreso'); }, transfer: transferForm
+  };
+  function fabMenu() {
+    function b(k, icon, t, s) { return '<button class="item" data-menu="' + k + '">' + chipIcon(icon, '') + '<div class="main"><div class="t">' + t + '</div><div class="s">' + s + '</div></div></button>'; }
+    Sheet.fire({
+      title: 'Agregar', showConfirmButton: false, showCancelButton: true, cancelButtonText: 'Cerrar',
+      html: '<div class="card menu">' + b('loan', 'plus', 'Nuevo préstamo', 'A una persona, con cuotas') + b('pay', 'coins', 'Registrar abono', 'Un pago recibido') +
+        b('gasto', 'arrow-up', 'Gasto', 'Dinero que sale de tus cuentas') + b('ingreso', 'arrow-down', 'Ingreso', 'Dinero que entra') + b('transfer', 'swap', 'Transferir / avance TC', 'Entre tus cuentas') + '</div>'
+    });
+  }
+
+  $(document).on('click', '[data-menu]', function () { var fn = MENU[$(this).data('menu')]; Swal.close(); if (fn) { setTimeout(fn, 280); } });
+  $(document).on('click', '[data-act]', function (e) {
+    var $b = $(this), fn = actions[$b.data('act')];
+    if (fn) { e.preventDefault(); e.stopPropagation(); fn($b); }
+  });
+  $(document).on('input', '#q', function () { S.q = this.value; renderPeopleList(); });
+  $(document).on('input', '.js-money', function () { var d = this.value.replace(/\D/g, ''); this.value = d ? Number(d).toLocaleString('es-CO') : ''; });
+  $(document).on('input', '.js-signed', function () { var neg = this.value.indexOf('-') !== -1, d = this.value.replace(/\D/g, ''); this.value = (neg ? '-' : '') + (d ? Number(d).toLocaleString('es-CO') : ''); });
+  $('#fab').on('click', fabMenu);
+  $('#syncbtn').on('click', showOutbox);
+
+  window.addEventListener('hashchange', route);
+  window.addEventListener('offline', function () { setNet('offline'); });
+  window.addEventListener('online', function () { net = 'ok'; renderBanner(); sync(); if (S.loaded && !outbox().length) { reload(); } });
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); S.deferred = e; });
+
+  // ---------- Arranque ----------
+  if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* sin HTTPS/localhost no hay SW */ }); }); }
+  renderBanner();
+  api('GET', 'me').done(function (d) {
+    if (d.autenticado) { route(); sync(); } else { login(); }
+  }).fail(function (xhr) {
+    // Sin red o servidor caído: se abre con lo guardado en el teléfono
+    if (isNetFail(xhr) && Store.get('c:summary')) { route(); } else if (isNetFail(xhr)) { noData(xhr); } else { login(); }
+  });
+})(jQuery);

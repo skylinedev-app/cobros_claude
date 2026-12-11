@@ -1,0 +1,84 @@
+# Cobro — registro de préstamos
+
+PHP (≥ 7.4) + SQLite + jQuery/SweetAlert2. Sin Composer ni frameworks: se sube por FTP/cPanel y funciona.
+
+## Instalación en el hosting
+1. Sube todo el contenido a una carpeta (ideal: **fuera** de `public_html`, y apunta un subdominio solo a esa carpeta; si no, funciona igual porque `.htaccess` bloquea `storage/`, `src/`, etc.).
+2. Asegura permisos de escritura en `storage/`, `storage/backups/` y `storage/sessions/`.
+3. Genera la configuración (por SSH o Terminal de cPanel):
+   ```
+   php bin/setup.php --email=tu@correo.com
+   ```
+   Imprime **una sola vez** la contraseña web y la clave de API. Guárdalas en tu gestor de contraseñas. (`config.php` queda fuera de git.)
+4. Abre la web, entra con la contraseña. La base `storage/prestamos.sqlite` se crea sola.
+5. Cron diario (cPanel → Cron Jobs): `0 3 * * * /usr/local/bin/php /ruta/a/cobro/cron/backup.php`
+6. Usa **HTTPS** siempre (la clave de API viaja en una cabecera).
+7. Comprueba que `https://TU-DOMINIO/cobro/config.php` y `/storage/prestamos.sqlite` responden **403/404**. Si se descargan, tu hosting ignora `.htaccess`: deja en `public_html` solo `index.html`, `assets/` y `api/`, mueve el resto fuera y ajusta el `require` de `api/index.php` y `COBRO_ROOT` en `src/bootstrap.php`.
+8. jQuery y SweetAlert2 se cargan por CDN (con CSP restringida); para máxima seguridad descárgalos a `assets/` y cambia las rutas en `index.html`.
+
+## App móvil (PWA)
+La interfaz es mobile-first: barra inferior (Inicio · Personas · **+** · Cobros · **Yo**), tablero con anillo de "% recuperado", hojas inferiores para los formularios y tema claro/oscuro/automático. "Más" (tema, importar, backup, instalar, salir) está en el ícono de cuadrícula de Inicio y Yo.
+- **Cobros**: Pendientes · Atrasados (quien no abonó este mes) · **Recordar** (un renglón por persona aunque tenga varias deudas, botón de WhatsApp con el mensaje ya redactado y un ✔ que se marca al enviarlo; el ✔ dura el mes).
+- **Yo**: control de tu propio dinero: cuentas (efectivo, banco, tarjeta con cupo), ingresos, gastos, transferencias/avances de tarjeta (con comisión) y patrimonio neto = disponible − deuda de tarjetas + por cobrar. Un préstamo con "Fuente del dinero" genera solo el egreso; un abono con "Entra a" genera el ingreso. Para préstamos viejos sin registrar usa un gasto con categoría *Préstamos anteriores*.
+
+### Funciona sin internet ni servidor
+- Cada lectura exitosa se guarda en el teléfono (`localStorage`, prefijo `cobro.v1.`). Si no hay internet o el servidor falla/tarda más de 12 s, se muestran esos datos y un aviso arriba distingue **"Sin internet"** de **"El servidor no responde"** (con la fecha de la última sincronización).
+- Lo que registres sin conexión (préstamos, abonos, movimientos, cuentas, recordatorios, ediciones, borrados) va a una **cola local** y se ve de inmediato (saldos ajustados, etiqueta ⏳). Se envía sola al volver la conexión (evento `online`, reintento cada 20 s y botón **Ver** del aviso). Cada envío lleva un `cid` único: si la respuesta se pierde y se reintenta, el servidor **no duplica** (devuelve `repetido:true`).
+- Un cambio que el servidor rechaza (validación) queda marcado con su error en la cola para descartarlo o corregirlo; no bloquea los demás.
+- **Privacidad:** los datos financieros quedan en el teléfono. *Cerrar sesión* los borra (avisa si hay cambios sin sincronizar). Usa bloqueo de pantalla.
+- **Instalar en Android/Chrome:** abre la web por HTTPS → menú ⋮ → *Instalar app* (o el botón en **Más**).
+- **Instalar en iPhone:** Safari → Compartir → *Añadir a pantalla de inicio*.
+- **Atajos:** mantener pulsado el ícono ofrece "Nuevo préstamo" y "Cobros pendientes".
+- El *service worker* (`sw.js`) guarda solo el shell (HTML/CSS/JS/íconos) para abrir al instante; **nunca guarda datos de `api/`**. Si cambias archivos del shell, sube `VERSION` en `sw.js`.
+- Regenerar íconos: `php bin/make-icons.php` (requiere GD).
+- Los service workers exigen **HTTPS** (o `localhost`).
+
+## Probar en local
+```
+php tests/run.php        # 119 pruebas, SQLite en memoria
+```
+
+## Modelo de cálculo
+Interés **% mensual compuesto por mes completo**:
+- El préstamo que ya empezó debe el mes completo desde el primer día (no por día).
+- Cada mes cumplido cobra `tasa × (capital + interés impago)`: el interés no pagado pasa a ser capital del mes siguiente. Ej.: 2.000.000 al 10% → 200.000 el mes 1; si abona 700.000 (200.000 a interés + 500.000 a capital) el mes 2 cobra 150.000; si no abona, cobra 220.000.
+- Un abono paga primero el interés pendiente; si ya está pagado, va directo a capital. Lo que sobre de la deuda queda como `exceso_pagado`.
+- **Cuotas**: `installments` + `periodicity` (`semanal|quincenal|mensual`). Por defecto 2 meses (2 mensuales / 4 quincenales / 8 semanales); máx. 60; `cuotas:0` = sin plan (usa `vence`). El capital se reparte igual y la última cuota absorbe el resto; cada cuota suma el interés de ese momento. Un abono adelantado cubre las cuotas en orden.
+- Nada se guarda calculado: se recalcula al consultar. La respuesta trae `interes_mes` (próximo cobro), `proximo_cobro`, `cuotas[]`, `cuota_vencida`, `dias_atraso`.
+- **Migración de datos:** la base se actualiza sola (`PRAGMA user_version`); antes de migrar un archivo existente guarda `storage/prestamos.sqlite.pre-v2.bak`.
+
+## API (JSON)
+Base: `api/index.php?r=<ruta>`. Autenticación: `Authorization: Bearer <clave>` (o `X-Api-Key`). Montos en COP enteros; fechas `AAAA-MM-DD` (o `hoy`). Los campos aceptan alias en español (`persona`, `monto`, `interes`, `fecha`, `vence`, `notas`, `telefono`, `abono`).
+
+| Método y ruta | Qué hace |
+|---|---|
+| `POST loans` `{persona, monto, interes?, fecha?, vence?, notas?, telefono?, ref?}` | Crea el préstamo; **crea la persona si no existe**, si existe la reutiliza (y actualiza teléfono si lo envías) |
+| `GET query&name=juan` | Respuesta lista para voz en `texto` + detalle (cuánto debe, capital, intereses, vencidos) |
+| `POST payments` `{persona \| loan_id, abono, fecha?, nota?}` | Registra un abono (por nombre si la persona tiene un solo préstamo abierto) |
+| `GET summary` | Totales: por cobrar, capital, intereses, cobrado, vencidos, mayores deudores |
+| `GET persons` · `GET persons/ID` · `POST persons` · `PUT persons/ID` · `DELETE persons/ID` | Personas |
+| `GET loans[&person_id=]` · `GET loans/ID` · `PUT loans/ID` · `DELETE loans/ID` | Préstamos |
+| `DELETE payments/ID` | Quita un abono |
+| `POST import` `{items:[{person_name, principal, rate, start_date, ref, payments:[…]}]}` | Importación masiva **idempotente** por `ref` (máx. 500, todo o nada) |
+| `POST backup` | Crea y envía un backup ahora |
+| `POST loans` también acepta `{cuotas, periodicidad, cuenta}` | Plan de cuotas y fuente del dinero (cuenta) |
+| `GET reminders[&solo=atrasados\|sin_abono]` · `POST reminders {person_id}` · `DELETE reminders/<person_id>` | Panel de recordatorios por persona (mensaje de WhatsApp en `mensaje`); el ✔ vale para el mes en curso |
+| `GET accounts` · `POST/PUT/DELETE accounts` `{nombre, tipo, saldo_inicial, cupo}` | Cuentas (409 si tienen movimientos) |
+| `GET movements[&month=AAAA-MM\|all&account_id=]` · `POST movements {kind: ingreso\|gasto\|transferencia, …}` · `DELETE movements/ID` | Ingresos, gastos y transferencias/avances (con `fee`) |
+| `GET finance[&month=]` | Patrimonio, disponible, deuda de tarjetas, por cobrar, resumen del mes y gastos por categoría |
+
+**Reintentos seguros:** cualquier `POST` acepta `cid` (8–64 caracteres `A-Za-z0-9_-`); si se repite devuelve la misma respuesta con `repetido:true` sin crear nada nuevo.
+
+Ejemplo:
+```
+curl -X POST "https://TU-DOMINIO/cobro/api/index.php?r=loans" \
+  -H "Authorization: Bearer $CLAVE" -H "Content-Type: application/json" \
+  -d '{"persona":"Carlos Gómez","monto":"500.000","interes":10}'
+```
+
+## Más guías
+- [Despliegue por git y cómo subir tu base de datos](docs/DEPLOY.md)
+- [Backups, correo, Google Drive y restauración](docs/BACKUPS.md)
+- [Atajo de Siri](docs/SIRI.md)
+- [Skill de Claude](skill/prestamos/SKILL.md) (copiar a `~/.claude/skills/prestamos/`)
+- Diseño y plan: `docs/superpowers/`
