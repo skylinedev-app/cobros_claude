@@ -164,7 +164,7 @@
     var tried = '';
     try { tried = sessionStorage.getItem('cobro.upd') || ''; } catch (e) { /* nada */ }
     if (tried === String(b)) { return; }           // ya se intentó con este build: evita bucles de recarga
-    if (Swal.isVisible()) { pendingBuild = b; $('#upd').prop('hidden', false); return; } // no interrumpir un formulario
+    if (Swal.isVisible()) { pendingBuild = b; $('#upd').prop('hidden', false); verTag(); return; } // no interrumpir un formulario
     applyUpdate(b);
   }
   $(document).ajaxComplete(function (e, xhr) { newBuild(xhr.getResponseHeader('X-App-Build')); });
@@ -695,7 +695,7 @@
 
       h += '<div class="sec"><h2>Cuentas</h2><button class="lnk" data-act="newacc">+ Nueva</button></div><div class="card">';
       accounts.forEach(function (ac) {
-        var tc = ac.kind === 'tarjeta', sub = tc ? (ac.cupo_disponible != null ? 'Cupo disponible ' + money(ac.cupo_disponible) : 'Tarjeta') : ac.kind;
+        var tc = ac.kind === 'tarjeta', sub = tc ? (ac.cupo_disponible != null ? 'Cupo disponible ' + money(ac.cupo_disponible) : 'Tarjeta') : (ac.pay_info ? 'Cobro: ' + ac.pay_info : ac.kind);
         var amt = tc && ac.deuda > 0 ? '<div class="amt num" style="color:var(--danger)">-' + money(ac.deuda) + '<small>debes</small></div>' : '<div class="amt num">' + money(ac.saldo) + '<small>saldo</small></div>';
         h += '<button class="item" data-act="editacc" data-id="' + ac.id + '">' + chipIcon(tc ? 'card' : 'wallet', tc ? 'amb' : 'brand') + '<div class="main"><div class="t">' + esc(ac.name) + '</div><div class="s">' + esc(sub) + '</div></div>' + amt + '</button>';
       });
@@ -884,11 +884,13 @@
       html: field('a_name', 'Nombre (ej. TC Visa, Bancolombia)', a ? a.name : '', 'text', 'autocapitalize="words"') +
         select('a_kind', 'Tipo', kopt('efectivo', 'Efectivo') + kopt('banco', 'Banco') + kopt('tarjeta', 'Tarjeta de crédito') + kopt('otro', 'Otro')) +
         field('a_open', 'Saldo inicial (negativo si ya debes)', a ? num(a.opening) : '', 'text', 'inputmode="text" class="js-signed" placeholder="0"') +
-        field('a_limit', 'Cupo (solo tarjetas)', a && a.credit_limit ? num(a.credit_limit) : '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"'),
+        field('a_limit', 'Cupo (solo tarjetas)', a && a.credit_limit ? num(a.credit_limit) : '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') +
+        field('a_pay', 'Datos para que te paguen (opcional)', a && a.pay_info ? a.pay_info : '', 'text', 'placeholder="Ej. Bre-B: @recogedor" maxlength="160"') +
+        '<p class="hint">Si lo llenas, va en el mensaje de WhatsApp para que te transfieran (llave Bre-B, banco y número…).</p>',
       preConfirm: function () {
         if (!v('a_name')) { Swal.showValidationMessage('Falta el nombre'); return false; }
         var raw = v('a_open'), neg = raw.indexOf('-') !== -1;
-        return { person_name: v('a_name'), kind: v('a_kind'), opening: (neg ? -1 : 1) * digits(raw), credit_limit: v('a_limit') || null };
+        return { person_name: v('a_name'), kind: v('a_kind'), opening: (neg ? -1 : 1) * digits(raw), credit_limit: v('a_limit') || null, pay_info: v('a_pay') || null };
       }
     });
   }
@@ -1025,6 +1027,12 @@
   if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js?v=' + APP_BUILD).catch(function () { /* sin HTTPS/localhost no hay SW */ }); }); }
   renderBanner();
   $('#loginver').text('v' + APP_VERSION);
+  // Etiqueta de versión siempre visible: permite comprobar que la app ya está actualizada
+  function verTag() {
+    var when = APP_BUILD ? new Date(APP_BUILD * 1000).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    $('#vertag').text('v' + APP_VERSION + (when ? ' · ' + when : '') + (pendingBuild ? ' · actualizando…' : ''));
+  }
+  verTag();
   function boot() {
     api('GET', 'me').done(function (d) {
       if (d.autenticado) { route(); sync(); } else { login(); }

@@ -23,7 +23,7 @@ final class Api
         'cuotas' => 'installments', 'periodicidad' => 'periodicity', 'periodo' => 'periodicity',
         'cuenta' => 'account_id', 'fuente' => 'account_id', 'cuenta_id' => 'account_id',
         'tipo' => 'kind', 'categoria' => 'category', 'categoría' => 'category', 'comision' => 'fee', 'comisión' => 'fee',
-        'origen' => 'from_account_id', 'destino' => 'to_account_id', 'saldo_inicial' => 'opening', 'cupo' => 'credit_limit',
+        'origen' => 'from_account_id', 'destino' => 'to_account_id', 'saldo_inicial' => 'opening', 'cupo' => 'credit_limit', 'datos_pago' => 'pay_info', 'llave' => 'pay_info',
     ];
 
     private const ACCOUNT_KINDS = ['efectivo', 'banco', 'tarjeta', 'otro'];
@@ -286,7 +286,7 @@ final class Api
                 throw new ApiException(409, 'Ya existe una cuenta con ese nombre');
             }
             $a = $this->repo->createAccount((string) $name, $this->kind($b['kind'] ?? 'efectivo'), $this->signed($b['opening'] ?? 0, 'opening'),
-                $this->optionalAmount($b['credit_limit'] ?? null, 'credit_limit'), $this->str($b, 'notes', 300));
+                $this->optionalAmount($b['credit_limit'] ?? null, 'credit_limit'), $this->str($b, 'notes', 300), $this->str($b, 'pay_info', 160));
             return [201, ['ok' => true, 'cuenta' => $a]];
         }
         if ($id === null) {
@@ -316,6 +316,9 @@ final class Api
             }
             if (array_key_exists('notes', $b)) {
                 $f['notes'] = $this->str($b, 'notes', 300);
+            }
+            if (array_key_exists('pay_info', $b)) {
+                $f['pay_info'] = $this->str($b, 'pay_info', 160);
             }
             $this->repo->updateAccount($id, $f);
             foreach ($this->ledger->accounts() as $a) {

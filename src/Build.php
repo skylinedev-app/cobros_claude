@@ -12,7 +12,7 @@ declare(strict_types=1);
 final class Build
 {
     /** Versión legible (se muestra en "Más"); el número que decide actualizar es id(). */
-    public const VERSION = '1.2.0';
+    public const VERSION = '1.3.0';
 
     private const FILES = ['index.html', 'sw.js', 'manifest.webmanifest', 'assets/app.js', 'assets/app.css', 'assets/theme.js'];
 

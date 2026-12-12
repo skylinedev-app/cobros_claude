@@ -214,3 +214,6 @@ body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:n
 
 /* hidden siempre oculta (los display de .btn/.pill etc. no deben ganarle) */
 [hidden] { display:none !important; }
+
+/* Versión visible (para comprobar que la app está actualizada) */
+.vertag { position:fixed; right:10px; bottom:calc(var(--tab-h) + var(--safe-b) + 4px); z-index:15; font-size:.62rem; color:var(--muted); opacity:.75; pointer-events:none; letter-spacing:.01em; }

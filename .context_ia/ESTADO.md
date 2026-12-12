@@ -37,6 +37,9 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - Versionado: `src/Build.php` (`id()` = mtime máx. del shell, `VERSION`='1.2.0'), `index.php` (página dinámica sin caché con `?v=` y `<meta name="app-build">`), cabecera `X-App-Build` en toda la API + `build` en `me`, cliente: `newBuild/applyUpdate` (limpia SW y cachés y recarga `/?v=N`; guard `sessionStorage cobro.upd` contra bucles). `sw.js` ahora se registra `sw.js?v=N` (caché `cobro-N`, red primero para páginas, `?v=` inmutable, avisa `sw-updated`). `.htaccess`: `DirectoryIndex index.php`, `index.html` se reescribe a `index.php`. 144 pruebas. Verificado en navegador con mock (login OK/KO, actualización 1000→2000). NO verificado: el service worker real (el panel no lo permite), Apache real.
 - Transición: los teléfonos con el SW viejo (v6) necesitan una apertura extra tras el primer despliegue.
 
+### 7ª tanda (2026-12-11): datos de cobro en el mensaje y versión visible
+- `accounts.pay_info` (migración v5, `Db::LATEST=5`; bases con datos reciben la cuenta "Bre-B" con `@recogedor`). `Ledger::message($r, $payTo)` agrega "Puedes pagarme por transferencia: • <cuenta>: <pay_info>". API: `pay_info` (alias `datos_pago`, `llave`). UI: campo en el formulario de cuenta; etiqueta `#vertag` (`Build::VERSION`=1.3.0 + fecha del build). 152 pruebas.
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.

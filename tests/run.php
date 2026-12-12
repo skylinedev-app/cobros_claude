@@ -267,14 +267,15 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 4', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 4);
+check('versión del esquema = 5', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 5);
+check('la base con datos recibe la llave Bre-B', $migrated->query("SELECT pay_info FROM accounts WHERE name = 'Bre-B'")->fetchColumn(), '@recogedor (llave Bre-B, funciona desde cualquier banco)');
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v4.bak', is_file($old . '.pre-v4.bak'), true);
+check('se creó la copia previa .pre-v5.bak', is_file($old . '.pre-v5.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v4.bak');
+@unlink($old . '.pre-v5.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -284,13 +285,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v4)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 4);
+check('BD v2 sin idempotency se repara (v5)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 5);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v4.bak');
+@unlink($fix . '.pre-v5.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -450,6 +451,22 @@ check('etiqueta app-build', strpos($out, '<meta name="app-build" content="123456
 check('etiqueta app-version', strpos($out, 'name="app-version"') !== false, true);
 check('la etiqueta va justo tras el charset', strpos($out, '<meta charset="utf-8">') < strpos($out, 'app-build'), true);
 check('renderizar dos veces con otro build cambia las URLs', strpos(Build::render($tpl, 99), '?v=99') !== false, true);
+
+
+echo "Datos de cobro en el mensaje (Bre-B)\n";
+[$apiP, $repoP] = newApi();
+check('una instalación nueva no trae cuentas de cobro', count(array_filter($repoP->listAccounts(), function ($a) { return !empty($a['pay_info']); })), 0);
+call($apiP, 'POST', 'loans', [], ['persona' => 'Ana Ruiz', 'monto' => 100000, 'interes' => 10, 'fecha' => date('Y-m-d', strtotime('-40 day')), 'telefono' => '3001112233']);
+$antes = call($apiP, 'GET', 'reminders')[1]['recordatorios'][0]['mensaje'];
+check('sin cuenta de cobro el mensaje no pide transferencia', strpos($antes, 'transferencia') === false, true);
+$cta = call($apiP, 'POST', 'accounts', [], ['person_name' => 'Bre-B', 'kind' => 'otro', 'pay_info' => '@recogedor (llave Bre-B, funciona desde cualquier banco)']);
+check('crear cuenta con datos de cobro', [$cta[0], $cta[1]['cuenta']['pay_info']], [201, '@recogedor (llave Bre-B, funciona desde cualquier banco)']);
+$msg = call($apiP, 'GET', 'reminders')[1]['recordatorios'][0]['mensaje'];
+check('el mensaje incluye la llave', strpos($msg, '• Bre-B: @recogedor') !== false, true);
+check('el mensaje la anuncia como transferencia', strpos($msg, 'Puedes pagarme por transferencia:') !== false, true);
+check('la llave va antes del cierre', strpos($msg, '@recogedor') < strpos($msg, '¿Cuándo puedes abonar?'), true);
+call($apiP, 'PUT', 'accounts/' . $cta[1]['cuenta']['id'], [], ['pay_info' => '']);
+check('quitar los datos de cobro los saca del mensaje', strpos(call($apiP, 'GET', 'reminders')[1]['recordatorios'][0]['mensaje'], 'recogedor') === false, true);
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

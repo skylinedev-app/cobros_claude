@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 4;
+    private const LATEST = 5;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -138,6 +138,21 @@ final class Db
                 created_at TEXT NOT NULL
             )');
             $pdo->exec('PRAGMA user_version = 4');
+        }
+        if ($v < 5) {
+            // Datos para que te paguen (se incluyen en el mensaje de cobro por WhatsApp)
+            $cols = array_column($pdo->query('PRAGMA table_info(accounts)')->fetchAll(), 'name');
+            if (!in_array('pay_info', $cols, true)) {
+                $pdo->exec('ALTER TABLE accounts ADD COLUMN pay_info TEXT');
+            }
+            if ($v >= 1) { // bases con datos: deja lista la llave Bre-B (las instalaciones nuevas la crean desde la app)
+                $info = '@recogedor (llave Bre-B, funciona desde cualquier banco)';
+                $st = $pdo->prepare("INSERT OR IGNORE INTO accounts (name, name_key, kind, opening, pay_info, created_at) VALUES ('Bre-B', ?, 'otro', 0, ?, datetime('now'))");
+                $st->execute([Repo::nameKey('Bre-B'), $info]);
+                $pdo->prepare('UPDATE accounts SET pay_info = ? WHERE name_key = ? AND (pay_info IS NULL OR pay_info = ?)')
+                    ->execute([$info, Repo::nameKey('Bre-B'), '']);
+            }
+            $pdo->exec('PRAGMA user_version = 5');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

@@ -239,13 +239,13 @@ final class Repo
         return $r ?: null;
     }
 
-    public function createAccount(string $name, string $kind, int $opening, ?int $limit, ?string $notes): array
+    public function createAccount(string $name, string $kind, int $opening, ?int $limit, ?string $notes, ?string $payInfo = null): array
     {
         if (self::nameKey($name) === '') {
             throw new ApiException(422, 'El nombre de la cuenta debe tener letras o números');
         }
-        $st = $this->pdo->prepare('INSERT INTO accounts (name, name_key, kind, opening, credit_limit, notes, created_at) VALUES (?,?,?,?,?,?,?)');
-        $st->execute([$name, self::nameKey($name), $kind, $opening, $limit, $notes, self::now()]);
+        $st = $this->pdo->prepare('INSERT INTO accounts (name, name_key, kind, opening, credit_limit, notes, pay_info, created_at) VALUES (?,?,?,?,?,?,?,?)');
+        $st->execute([$name, self::nameKey($name), $kind, $opening, $limit, $notes, $payInfo, self::now()]);
         return $this->getAccount((int) $this->pdo->lastInsertId());
     }
 
@@ -255,7 +255,7 @@ final class Repo
         if (!$a) {
             return null;
         }
-        foreach (['name', 'kind', 'opening', 'credit_limit', 'notes'] as $k) {
+        foreach (['name', 'kind', 'opening', 'credit_limit', 'notes', 'pay_info'] as $k) {
             if (array_key_exists($k, $f)) {
                 $a[$k] = $f[$k];
             }
@@ -263,8 +263,8 @@ final class Repo
         if (self::nameKey((string) $a['name']) === '') {
             throw new ApiException(422, 'El nombre de la cuenta debe tener letras o números');
         }
-        $st = $this->pdo->prepare('UPDATE accounts SET name = ?, name_key = ?, kind = ?, opening = ?, credit_limit = ?, notes = ? WHERE id = ?');
-        $st->execute([$a['name'], self::nameKey((string) $a['name']), $a['kind'], $a['opening'], $a['credit_limit'], $a['notes'], $id]);
+        $st = $this->pdo->prepare('UPDATE accounts SET name = ?, name_key = ?, kind = ?, opening = ?, credit_limit = ?, notes = ?, pay_info = ? WHERE id = ?');
+        $st->execute([$a['name'], self::nameKey((string) $a['name']), $a['kind'], $a['opening'], $a['credit_limit'], $a['notes'], $a['pay_info'] ?? null, $id]);
         return $this->getAccount($id);
     }
 

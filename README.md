@@ -19,6 +19,8 @@ PHP (≥ 7.4) + SQLite + jQuery/SweetAlert2. Sin Composer ni frameworks: se sube
 ## App móvil (PWA)
 La interfaz es mobile-first: barra inferior (Inicio · Personas · **+** · Cobros · **Yo**), tablero con anillo de "% recuperado", hojas inferiores para los formularios y tema claro/oscuro/automático. "Más" (tema, importar, backup, instalar, salir) está en el ícono de cuadrícula de Inicio y Yo.
 - **Cobros**: Pendientes · Atrasados (quien no abonó este mes) · **Recordar** (un renglón por persona aunque tenga varias deudas, botón de WhatsApp con el mensaje ya redactado y un ✔ que se marca al enviarlo; el ✔ dura el mes).
+- **Datos de cobro en el mensaje**: cada cuenta (en **Yo**) tiene un campo *Datos para que te paguen* (p. ej. `@recogedor (llave Bre-B, funciona desde cualquier banco)`). Todas las cuentas que lo tengan se agregan al mensaje de WhatsApp como "Puedes pagarme por transferencia: • Bre-B: @recogedor…". Las bases con datos reciben automáticamente la cuenta **Bre-B** con la llave `@recogedor` (migración v5); los abonos que registres con "Entra a: Bre-B" suben su saldo. Para quitarla del mensaje, deja el campo vacío.
+- **Versión visible**: etiqueta abajo a la derecha (`v1.3.0 · fecha del build`), también en *Más* y en la pantalla de entrada; si coincide con lo último que desplegaste, la app está actualizada.
 - **Yo**: control de tu propio dinero: cuentas (efectivo, banco, tarjeta con cupo), ingresos, gastos, transferencias/avances de tarjeta (con comisión) y patrimonio neto = disponible − deuda de tarjetas + por cobrar. Un préstamo con "Fuente del dinero" genera solo el egreso; un abono con "Entra a" genera el ingreso. Para préstamos viejos sin registrar usa un gasto con categoría *Préstamos anteriores*.
 
 ### Face ID / huella

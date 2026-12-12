@@ -137,6 +137,9 @@ final class Ledger
         $period = substr($asOf, 0, 7);
         $pay = $this->repo->paymentsByLoan();
         $sent = $this->repo->remindersOf($period);
+        $payTo = array_values(array_filter($this->repo->listAccounts(), function ($a) {
+            return trim((string) ($a['pay_info'] ?? '')) !== '';
+        }));
         $by = [];
         foreach ($this->repo->listLoans() as $l) {
             $payments = $pay[(int) $l['id']] ?? [];
@@ -181,7 +184,7 @@ final class Ledger
             $r['phone'] = $phones[$pid] ?? null;
             $r['sin_abono_mes'] = $r['abono_mes'] <= 0;
             $r['enviado'] = isset($sent[$pid]) ? ['id' => (int) $sent[$pid]['id'], 'sent_at' => $sent[$pid]['sent_at']] : null;
-            $r['mensaje'] = self::message($r);
+            $r['mensaje'] = self::message($r, $payTo);
             $out[] = $r;
         }
         usort($out, function ($a, $b) {
@@ -191,7 +194,7 @@ final class Ledger
     }
 
     /** Texto de WhatsApp: una línea por préstamo (una persona puede tener varios). */
-    public static function message(array $r): string
+    public static function message(array $r, array $payTo = []): string
     {
         $first = explode(' ', trim((string) $r['name']))[0];
         $lines = ['Hola ' . $first . ', te escribo para recordarte lo que tienes pendiente:'];
@@ -210,6 +213,14 @@ final class Ledger
         }
         if (count($r['prestamos']) > 1) {
             $lines[] = 'Total: ' . Api::cop((int) $r['total_adeudado']);
+        }
+        if ($payTo) {
+            $lines[] = '';
+            $lines[] = 'Puedes pagarme por transferencia:';
+            foreach ($payTo as $a) {
+                $lines[] = '• ' . $a['name'] . ': ' . trim((string) $a['pay_info']);
+            }
+            $lines[] = '';
         }
         $lines[] = '¿Cuándo puedes abonar? ¡Gracias!';
         return implode("\n", $lines);
