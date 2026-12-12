@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 2;
+    private const LATEST = 3;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -121,6 +121,11 @@ final class Db
             $pdo->exec('CREATE TABLE idempotency (cid TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)');
             $pdo->exec("INSERT INTO accounts (name, name_key, kind, opening, created_at) VALUES ('Efectivo', 'efectivo', 'efectivo', 0, datetime('now'))");
             $pdo->exec('PRAGMA user_version = 2');
+        }
+        if ($v < 3) {
+            // Reparación: algunas bases quedaron en v2 antes de que este paso incluyera "idempotency"
+            $pdo->exec('CREATE TABLE IF NOT EXISTS idempotency (cid TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)');
+            $pdo->exec('PRAGMA user_version = 3');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {
