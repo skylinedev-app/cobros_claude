@@ -46,6 +46,19 @@ try {
         $auth->login($pw, (string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
         out(200, ['ok' => true]);
     }
+    // Face ID: reto y entrada (sin sesión previa)
+    if ($route === 'passkey/options' && $method === 'GET') {
+        out(200, (new Passkey($cfg, $repo))->loginOptions($_SERVER));
+    }
+    if ($route === 'passkey/login' && $method === 'POST') {
+        if (!$auth->csrfOk($_SERVER)) {
+            throw new ApiException(403, 'Falta cabecera X-Requested-With');
+        }
+        (new Passkey($cfg, $repo))->verifyLogin($body, $_SERVER, (string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
+        $repo->clearFailures((string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
+        $auth->openSession();
+        out(200, ['ok' => true]);
+    }
     if ($route === 'me') {
         out(200, ['ok' => true, 'autenticado' => $auth->method($_SERVER) !== null]);
     }
@@ -56,6 +69,31 @@ try {
     }
     if ($how === 'session' && $method !== 'GET' && !$auth->csrfOk($_SERVER)) {
         throw new ApiException(403, 'Falta cabecera X-Requested-With');
+    }
+    // Gestión de Face ID (solo con sesión web)
+    if ($route === 'passkey/register-options' || $route === 'passkey/register' || $route === 'passkeys' || strpos($route, 'passkeys/') === 0) {
+        if ($how !== 'session') {
+            throw new ApiException(403, 'Solo desde la app web');
+        }
+        $pk = new Passkey($cfg, $repo);
+        if ($route === 'passkey/register-options' && $method === 'GET') {
+            out(200, $pk->registerOptions($_SERVER));
+        }
+        if ($route === 'passkey/register' && $method === 'POST') {
+            $ua = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+            $name = stripos($ua, 'iPhone') !== false ? 'iPhone' : (stripos($ua, 'iPad') !== false ? 'iPad' : (stripos($ua, 'Android') !== false ? 'Android' : 'Dispositivo'));
+            out(201, $pk->register($body, $_SERVER, $name));
+        }
+        if ($route === 'passkeys' && $method === 'GET') {
+            out(200, ['ok' => true, 'dispositivos' => $repo->listPasskeys()]);
+        }
+        if ($method === 'DELETE' && preg_match('#^passkeys/(\d+)$#', $route, $m)) {
+            if (!$repo->deletePasskey((int) $m[1])) {
+                throw new ApiException(404, 'No existe ese dispositivo');
+            }
+            out(200, ['ok' => true]);
+        }
+        throw new ApiException(404, 'Ruta no encontrada');
     }
     if ($route === 'logout') {
         if ($method !== 'POST') {

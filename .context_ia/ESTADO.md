@@ -28,6 +28,10 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - Offline-first en `assets/app.js`: caché de GET en localStorage (`cobro.v1.c:*`), cola `cobro.v1.outbox`, banner "Sin internet" / "El servidor no responde", sync al volver la red (cada 20 s), superposición optimista de abonos/movimientos. `sw.js` VERSION cobro-v4.
 - 119 pruebas pasan. Verificado en navegador 375×812 con un mock que sirve instantáneas de la API real: carga con servidor caído, aviso, abono encolado y sincronizado una sola vez. NO verificado: SW real, correo/Drive, Apache/.htaccess, un teléfono real, modo claro de las pantallas nuevas.
 
+### 5ª tanda (2026-12-11): despliegue y Face ID
+- Desplegado en https://cobros.skylinedev.top (git, rama master, remoto skylinedev-app/cobros_claude). Bugs de producción corregidos: CSP `connect-src` para el CDN (sw.js), y la BD real quedó en v2 sin tabla `idempotency` → migración v3 de reparación. El aviso de red ahora muestra el código/ruta del fallo.
+- Face ID (WebAuthn): `src/Passkey.php`, tabla `passkeys` (migración v4, `Db::LATEST=4`), rutas `passkey/options|login` (sin sesión) y `passkey/register-options|register`, `passkeys`, `DELETE passkeys/ID` (con sesión web). Cliente: pantalla `#lock`, `pkEnable/pkUnlock/tryUnlock` en `assets/app.js`, fila en **Más**, botón "Face ID" en el login. Flag local `cobro.pk` (id de credencial, sobrevive al logout). `sw.js` cobro-v6. 136 pruebas (incluye registro/entrada con clave P-256 real). NO verificado con biometría real (solo en iPhone del usuario).
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.

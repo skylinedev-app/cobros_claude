@@ -393,6 +393,45 @@ final class Repo
             ->execute([$cid, $status, $body, self::now()]);
     }
 
+    // ---------- Face ID / passkeys ----------
+
+    /** @return string[] */
+    public function passkeyCredIds(): array
+    {
+        return $this->pdo->query('SELECT cred_id FROM passkeys ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+    }
+
+    public function passkeyByCredId(string $id): ?array
+    {
+        $st = $this->pdo->prepare('SELECT * FROM passkeys WHERE cred_id = ?');
+        $st->execute([$id]);
+        $r = $st->fetch();
+        return $r ?: null;
+    }
+
+    public function listPasskeys(): array
+    {
+        return $this->pdo->query('SELECT id, cred_id, name, created_at FROM passkeys ORDER BY id')->fetchAll();
+    }
+
+    public function addPasskey(string $credId, string $pem, int $count, string $name): void
+    {
+        $this->pdo->prepare('INSERT INTO passkeys (cred_id, public_key, sign_count, name, created_at) VALUES (?,?,?,?,?)')
+            ->execute([$credId, $pem, $count, mb_substr($name, 0, 60), self::now()]);
+    }
+
+    public function touchPasskey(int $id, int $count): void
+    {
+        $this->pdo->prepare('UPDATE passkeys SET sign_count = ? WHERE id = ?')->execute([$count, $id]);
+    }
+
+    public function deletePasskey(int $id): bool
+    {
+        $st = $this->pdo->prepare('DELETE FROM passkeys WHERE id = ?');
+        $st->execute([$id]);
+        return $st->rowCount() > 0;
+    }
+
     // ---------- Throttling de login ----------
 
     public function recentFailures(string $ip, int $window): int

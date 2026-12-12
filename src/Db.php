@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 3;
+    private const LATEST = 4;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -126,6 +126,18 @@ final class Db
             // Reparación: algunas bases quedaron en v2 antes de que este paso incluyera "idempotency"
             $pdo->exec('CREATE TABLE IF NOT EXISTS idempotency (cid TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)');
             $pdo->exec('PRAGMA user_version = 3');
+        }
+        if ($v < 4) {
+            // Face ID / huella (WebAuthn): solo claves públicas de los dispositivos autorizados
+            $pdo->exec('CREATE TABLE IF NOT EXISTS passkeys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cred_id TEXT NOT NULL UNIQUE,
+                public_key TEXT NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                name TEXT,
+                created_at TEXT NOT NULL
+            )');
+            $pdo->exec('PRAGMA user_version = 4');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

@@ -148,21 +148,21 @@
       contentType: 'application/json', dataType: 'json', headers: { 'X-Requested-With': 'XMLHttpRequest' }
     }).done(function (d, st, xhr) {
       if (net !== 'ok') { net = 'ok'; renderBanner(); }
-      if (isGet && route !== 'me') { cacheAt = Date.now(); Store.set('c:' + route, { at: cacheAt, d: d }); }
+      if (isGet && route !== 'me' && route.indexOf('passkey') !== 0) { cacheAt = Date.now(); Store.set('c:' + route, { at: cacheAt, d: d }); }
       dfd.resolve(d, st, xhr);
     }).fail(function (xhr) {
       if (isNetFail(xhr)) {
         noteFail(xhr, route);
         setNet(failState());
         if (isGet) {
-          var c = route === 'me' ? null : Store.get('c:' + route);
+          var c = (route === 'me' || route.indexOf('passkey') === 0) ? null : Store.get('c:' + route);
           if (c) { cacheAt = c.at; renderBanner(); dfd.resolve(c.d, 'cache', xhr); return; }
         } else if (QUEUEABLE.test(route)) {
           enqueue(method, route, payload);
           dfd.resolve({ ok: true, pendiente: true, texto: 'Guardado en el teléfono. Se sincronizará cuando haya conexión.' }, 'queued', xhr);
           return;
         }
-      } else if (xhr.status === 401 && route !== 'login') { login(); }
+      } else if (xhr.status === 401 && route !== 'login' && route.indexOf('passkey') !== 0) { login(); }
       dfd.reject(xhr);
     });
     return dfd.promise();
@@ -230,14 +230,87 @@
     return Sheet.fire({ title: title, text: text, showCancelButton: true, confirmButtonText: btn || 'Sí, eliminar', cancelButtonText: 'Cancelar', customClass: $.extend({}, CLS, { confirmButton: 'btn danger' }) });
   }
 
-  function login() {
+  function login(onOk) {
     if (S.loginOpen) { return; }
     S.loginOpen = true;
+    function entered() { S.loaded = false; if (typeof onOk === 'function') { onOk(); } route(); sync(); }
     Sheet.fire({
       title: 'Entrar', input: 'password', inputPlaceholder: 'Contraseña', inputAttributes: { autocomplete: 'current-password' },
       allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'Entrar', showLoaderOnConfirm: true,
+      showDenyButton: pkReady(), denyButtonText: 'Face ID',
       preConfirm: function (pw) { return api('POST', 'login', { password: pw }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); }); }
-    }).then(function (r) { S.loginOpen = false; if (r.isConfirmed) { S.loaded = false; route(); sync(); } });
+    }).then(function (r) {
+      S.loginOpen = false;
+      if (r.isConfirmed) { entered(); }
+      else if (r.isDenied) { pkUnlock().done(entered).fail(function (e) { if (e !== 'cancel') { toast(e, 'error'); } login(onOk); }); }
+    });
+  }
+
+  // ---------- Face ID (WebAuthn) ----------
+  // El identificador de la credencial se guarda fuera del prefijo de caché: es público y sobrevive al cierre de sesión.
+  var PK_KEY = 'cobro.pk';
+  function pkId() { try { return localStorage.getItem(PK_KEY) || ''; } catch (e) { return ''; } }
+  function pkSet(id) { try { if (id) { localStorage.setItem(PK_KEY, id); } else { localStorage.removeItem(PK_KEY); } } catch (e) { /* sin almacenamiento */ } }
+  function pkSupported() { return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext); }
+  function pkReady() { return pkSupported() && !!pkId(); }
+  function b64uEnc(buf) { var b = new Uint8Array(buf), s = '', i; for (i = 0; i < b.length; i++) { s += String.fromCharCode(b[i]); } return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function b64uDec(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) { s += '='; } var r = atob(s), a = new Uint8Array(r.length), i; for (i = 0; i < r.length; i++) { a[i] = r.charCodeAt(i); } return a.buffer; }
+  function pkErr(e) {
+    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) { return 'cancel'; }
+    return (e && e.message) || 'No se pudo usar Face ID';
+  }
+
+  // Activa Face ID en este dispositivo (requiere sesión iniciada)
+  function pkEnable() {
+    var d = $.Deferred();
+    api('GET', 'passkey/register-options').done(function (o) {
+      navigator.credentials.create({ publicKey: {
+        challenge: b64uDec(o.challenge), rp: o.rp, user: { id: b64uDec(o.user.id), name: o.user.name, displayName: o.user.displayName },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: o.timeout, attestation: 'none',
+        authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+        excludeCredentials: (o.exclude || []).map(function (id) { return { type: 'public-key', id: b64uDec(id) }; })
+      } }).then(function (c) {
+        return api('POST', 'passkey/register', { id: b64uEnc(c.rawId), clientDataJSON: b64uEnc(c.response.clientDataJSON), attestationObject: b64uEnc(c.response.attestationObject) })
+          .done(function (r) { pkSet(r.id); d.resolve(); }).fail(function (xhr) { d.reject(errText(xhr)); });
+      }, function (e) { d.reject(pkErr(e)); });
+    }).fail(function (xhr) { d.reject(errText(xhr)); });
+    return d.promise();
+  }
+
+  // Pide Face ID. Con servidor: valida la firma y abre sesión. Sin servidor/internet: solo desbloquea la app con los datos guardados.
+  function pkUnlock() {
+    var d = $.Deferred(), id = pkId();
+    function ask(challenge, rpId) {
+      var pub = { challenge: challenge, timeout: 60000, userVerification: 'required', allowCredentials: [{ type: 'public-key', id: b64uDec(id) }] };
+      if (rpId) { pub.rpId = rpId; }
+      return navigator.credentials.get({ publicKey: pub });
+    }
+    function localOnly() {
+      ask(crypto.getRandomValues(new Uint8Array(32)).buffer).then(function () { d.resolve({ local: true }); }, function (e) { d.reject(pkErr(e)); });
+    }
+    if (!id || !pkSupported()) { return d.reject('Face ID no disponible').promise(); }
+    api('GET', 'passkey/options').done(function (o) {
+      if (!o.allow || o.allow.indexOf(id) === -1) { pkSet(''); d.reject('Face ID ya no está activo en el servidor; entra con la contraseña'); return; }
+      ask(b64uDec(o.challenge), o.rpId).then(function (a) {
+        api('POST', 'passkey/login', { id: b64uEnc(a.rawId), clientDataJSON: b64uEnc(a.response.clientDataJSON), authenticatorData: b64uEnc(a.response.authenticatorData), signature: b64uEnc(a.response.signature) })
+          .done(function () { d.resolve({ local: false }); })
+          .fail(function (xhr) { if (isNetFail(xhr)) { d.resolve({ local: true }); } else { d.reject(errText(xhr)); } });
+      }, function (e) { d.reject(pkErr(e)); });
+    }).fail(function (xhr) { if (isNetFail(xhr)) { localOnly(); } else { d.reject(errText(xhr)); } });
+    return d.promise();
+  }
+
+  // Pantalla de bloqueo
+  var locked = false, hiddenAt = 0, booted = false;
+  function lockUI(on, msg) {
+    locked = on;
+    $('#lock').prop('hidden', !on);
+    $('body').toggleClass('islocked', on);
+    if (on) { $('#lockmsg').text(msg || 'Desbloquea para ver tus cobros'); }
+  }
+  function tryUnlock(silent) {
+    pkUnlock().done(function () { lockUI(false); if (!booted) { booted = true; boot(); } else if (net === 'ok') { reload(); } })
+      .fail(function (e) { if (e === 'cancel') { if (!silent) { $('#lockmsg').text('Cancelado. Toca para intentar de nuevo'); } } else { $('#lockmsg').text(e); } });
   }
 
   // ---------- Datos ----------
@@ -602,6 +675,7 @@
     function seg(v, l) { return '<button data-act="theme" data-val="' + v + '" class="' + (t === v ? 'on' : '') + '">' + l + '</button>'; }
     var h = appbar('Más', 'Ajustes y herramientas') + '<div class="card">' +
       '<div class="item" style="cursor:default">' + chipIcon('moon', '') + '<div class="main"><div class="t">Tema</div></div><div class="seg">' + seg('auto', 'Auto') + seg('light', 'Claro') + seg('dark', 'Oscuro') + '</div></div>' +
+      (pkSupported() ? (pkId() ? row('shield', 'Face ID activado', 'Se pide al abrir la app. Toca para desactivarlo', 'pkoff') : row('shield', 'Activar Face ID', 'Pídelo cada vez que abras la app', 'pkon')) : '') +
       row('refresh', 'Sincronización', n ? n + ' cambio(s) por sincronizar' : 'Todo al día', 'outbox') +
       row('upload', 'Importar préstamos', 'Pega un JSON (WhatsApp u otros sistemas)', 'import') +
       row('shield', 'Backup ahora', 'Comprimido y cifrado → correo / Drive', 'backup');
@@ -775,6 +849,19 @@
     unsent: function ($b) { api('DELETE', 'reminders/' + $b.data('id')).done(function () { reload(); }).fail(fail); },
     theme: function ($b) { setTheme($b.data('val')); more(); },
     outbox: showOutbox,
+    pkon: function () {
+      pkEnable().done(function () { toast('Face ID activado'); more(); }).fail(function (e) { if (e !== 'cancel') { toast(e, 'error'); } });
+    },
+    pkoff: function () {
+      danger('¿Desactivar Face ID?', 'Se quitará este dispositivo. Entrarás con la contraseña.', 'Desactivar').then(function (r) {
+        if (!r.isConfirmed) { return; }
+        api('GET', 'passkeys').done(function (d) {
+          var mine = (d.dispositivos || []).filter(function (x) { return x.cred_id === pkId(); })[0];
+          if (!mine) { pkSet(''); more(); return; }
+          api('DELETE', 'passkeys/' + mine.id).done(function () { pkSet(''); toast('Face ID desactivado'); more(); }).fail(fail);
+        }).fail(function (xhr) { if (isNetFail(xhr)) { toast('Sin conexión: hazlo cuando haya internet', 'info'); } else { fail(xhr); } });
+      });
+    },
     dropop: function ($b) { var id = String($b.data('id')); saveOutbox(outbox().filter(function (x) { return x.id !== id; })); Swal.close(); reload(); showOutbox(); },
     mv: function ($b) { mvForm($b.data('kind')); },
     transfer: transferForm,
@@ -870,10 +957,20 @@
   // ---------- Arranque ----------
   if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* sin HTTPS/localhost no hay SW */ }); }); }
   renderBanner();
-  api('GET', 'me').done(function (d) {
-    if (d.autenticado) { route(); sync(); } else { login(); }
-  }).fail(function (xhr) {
-    // Sin red o servidor caído: se abre con lo guardado en el teléfono
-    if (isNetFail(xhr) && Store.get('c:summary')) { route(); } else if (isNetFail(xhr)) { noData(xhr); } else { login(); }
+  function boot() {
+    api('GET', 'me').done(function (d) {
+      if (d.autenticado) { route(); sync(); } else { login(); }
+    }).fail(function (xhr) {
+      // Sin red o servidor caído: se abre con lo guardado en el teléfono
+      if (isNetFail(xhr) && Store.get('c:summary')) { route(); } else if (isNetFail(xhr)) { noData(xhr); } else { login(); }
+    });
+  }
+  $('#unlockbtn').on('click', function () { tryUnlock(false); });
+  $('#pwbtn').on('click', function () { login(function () { lockUI(false); booted = true; }); });
+  // Al volver a la app tras más de 30 s en segundo plano se vuelve a pedir Face ID
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { hiddenAt = Date.now(); }
+    else if (pkReady() && booted && !locked && hiddenAt && Date.now() - hiddenAt > 30000) { lockUI(true); }
   });
+  if (pkReady()) { lockUI(true); setTimeout(function () { tryUnlock(true); }, 300); } else { booted = true; boot(); }
 })(jQuery);

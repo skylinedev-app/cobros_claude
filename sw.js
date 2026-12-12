@@ -4,7 +4,7 @@
  * - api/: NUNCA se cachea (son datos financieros); sin red, la app muestra el aviso "sin conexión".
  * Sube VERSION cuando cambies archivos del shell para que se refresquen.
  */
-var VERSION = 'cobro-v5';
+var VERSION = 'cobro-v6';
 var SHELL = [
   './', 'index.html', 'assets/app.css', 'assets/app.js', 'assets/theme.js', 'manifest.webmanifest',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png', 'assets/icons/apple-touch-icon.png', 'assets/icons/favicon-32.png'

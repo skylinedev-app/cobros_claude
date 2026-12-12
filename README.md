@@ -21,6 +21,12 @@ La interfaz es mobile-first: barra inferior (Inicio · Personas · **+** · Cobr
 - **Cobros**: Pendientes · Atrasados (quien no abonó este mes) · **Recordar** (un renglón por persona aunque tenga varias deudas, botón de WhatsApp con el mensaje ya redactado y un ✔ que se marca al enviarlo; el ✔ dura el mes).
 - **Yo**: control de tu propio dinero: cuentas (efectivo, banco, tarjeta con cupo), ingresos, gastos, transferencias/avances de tarjeta (con comisión) y patrimonio neto = disponible − deuda de tarjetas + por cobrar. Un préstamo con "Fuente del dinero" genera solo el egreso; un abono con "Entra a" genera el ingreso. Para préstamos viejos sin registrar usa un gasto con categoría *Préstamos anteriores*.
 
+### Face ID / huella
+- Entra con tu contraseña, ve a **Más → Activar Face ID** y acepta el aviso del teléfono. Desde entonces la app se **bloquea** al abrirla (y al volver tras más de 30 s en segundo plano) y se desbloquea con Face ID; "Usar contraseña" sigue disponible. Para quitarlo: **Más → Face ID activado → Desactivar**.
+- Es WebAuthn (passkeys, solo ES256 con verificación de usuario obligatoria). El servidor guarda **solo la clave pública** (tabla `passkeys`), emite retos firmados de un solo uso (3 min) y valida origen, dominio y firma (`src/Passkey.php`). Los intentos fallidos cuentan para el bloqueo de 5 intentos/15 min.
+- Requiere **HTTPS** y el mismo dominio con el que se registró. En iPhone funciona en Safari y en la app instalada (iOS 16+, llavero de iCloud).
+- Sin internet o con el servidor caído, Face ID desbloquea la app con los datos guardados (verificación solo local); en cuanto hay conexión se vuelve a validar al volver a abrirla.
+
 ### Funciona sin internet ni servidor
 - Cada lectura exitosa se guarda en el teléfono (`localStorage`, prefijo `cobro.v1.`). Si no hay internet o el servidor falla/tarda más de 12 s, se muestran esos datos y un aviso arriba distingue **"Sin internet"** de **"El servidor no responde"** (con la fecha de la última sincronización).
 - Lo que registres sin conexión (préstamos, abonos, movimientos, cuentas, recordatorios, ediciones, borrados) va a una **cola local** y se ve de inmediato (saldos ajustados, etiqueta ⏳). Se envía sola al volver la conexión (evento `online`, reintento cada 20 s y botón **Ver** del aviso). Cada envío lleva un `cid` único: si la respuesta se pierde y se reintenta, el servidor **no duplica** (devuelve `repetido:true`).

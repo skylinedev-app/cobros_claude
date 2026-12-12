@@ -83,6 +83,12 @@ final class Auth
             throw new ApiException(401, 'Contraseña incorrecta');
         }
         $this->repo->clearFailures($ip);
+        $this->openSession();
+    }
+
+    /** Abre la sesión ya verificada la identidad (contraseña o Face ID). */
+    public function openSession(): void
+    {
         self::startSession();
         session_regenerate_id(true);
         $_SESSION['auth'] = true;

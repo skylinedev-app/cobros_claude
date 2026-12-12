@@ -267,14 +267,14 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 3', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 3);
+check('versión del esquema = 4', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 4);
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v3.bak', is_file($old . '.pre-v3.bak'), true);
+check('se creó la copia previa .pre-v4.bak', is_file($old . '.pre-v4.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v3.bak');
+@unlink($old . '.pre-v4.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -284,13 +284,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v3)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 3);
+check('BD v2 sin idempotency se repara (v4)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 4);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v3.bak');
+@unlink($fix . '.pre-v4.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -362,6 +362,80 @@ $rdb = null;
 @unlink($restored);
 array_map('unlink', glob($full . '/*'));
 rmdir($full);
+
+
+// ---------- Face ID (WebAuthn) ----------
+echo "Face ID (passkeys)\n";
+function cbh(int $maj, int $n): string { return $n < 24 ? chr($maj << 5 | $n) : ($n < 256 ? chr($maj << 5 | 24) . chr($n) : chr($maj << 5 | 25) . pack('n', $n)); }
+function cb($v): string
+{
+    if (is_int($v)) { return $v >= 0 ? cbh(0, $v) : cbh(1, -1 - $v); }
+    if (isset($v['_b'])) { return cbh(2, strlen($v['_b'])) . $v['_b']; }
+    if (isset($v['_t'])) { return cbh(3, strlen($v['_t'])) . $v['_t']; }
+    $o = cbh(5, count($v['_m']));
+    foreach ($v['_m'] as $pair) { $o .= cb($pair[0]) . cb($pair[1]); }
+    return $o;
+}
+$pkCfg = ['admin_password_hash' => password_hash('x', PASSWORD_DEFAULT), 'api_key_sha256' => hash('sha256', 'k')];
+$pkRepo = new Repo(Db::connect(':memory:'));
+$pk = new Passkey($pkCfg, $pkRepo);
+$srv = ['HTTP_HOST' => 'cobros.test', 'HTTPS' => 'on', 'HTTP_USER_AGENT' => 'iPhone'];
+$rpHash = hash('sha256', 'cobros.test', true);
+$ecOpts = ['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC];
+$key = @openssl_pkey_new($ecOpts);
+if ($key === false) { // Windows sin openssl.cnf en el entorno
+    foreach ([dirname(PHP_BINARY) . '/extras/ssl/openssl.cnf', 'C:/laragon/etc/ssl/openssl.cnf'] as $cnf) {
+        if (is_file($cnf) && ($key = @openssl_pkey_new($ecOpts + ['config' => $cnf])) !== false) { putenv('OPENSSL_CONF=' . $cnf); break; }
+    }
+}
+$ec = openssl_pkey_get_details($key)['ec'];
+$cred = random_bytes(32);
+$cose = ['_m' => [[1, 2], [3, -7], [-1, 1], [-2, ['_b' => str_pad($ec['x'], 32, "\0", STR_PAD_LEFT)]], [-3, ['_b' => str_pad($ec['y'], 32, "\0", STR_PAD_LEFT)]]]];
+$cdJson = function (string $type, string $chal, string $origin = 'https://cobros.test') { return json_encode(['type' => $type, 'challenge' => $chal, 'origin' => $origin]); };
+$expect = function (callable $fn, int $status) {
+    try { $fn(); return 'sin error'; } catch (ApiException $e) { return $e->status === $status ? 'ok' : 'status ' . $e->status; }
+};
+
+$o = $pk->registerOptions($srv);
+check('opciones de registro con rpId', $o['rp']['id'], 'cobros.test');
+$mkAtt = function (int $flags) use ($rpHash, $cred, $cose) {
+    $auth = $rpHash . chr($flags) . pack('N', 0) . str_repeat("\0", 16) . pack('n', strlen($cred)) . $cred . cb($cose);
+    return Passkey::b64u(cb(['_m' => [[['_t' => 'fmt'], ['_t' => 'none']], [['_t' => 'attStmt'], ['_m' => []]], [['_t' => 'authData'], ['_b' => $auth]]]]));
+};
+check('registro sin verificación biométrica se rechaza', $expect(function () use ($pk, $srv, $cdJson, $mkAtt) {
+    $c = $pk->registerOptions($srv)['challenge'];
+    $pk->register(['clientDataJSON' => Passkey::b64u($cdJson('webauthn.create', $c)), 'attestationObject' => $mkAtt(0x41)], $srv, 'iPhone');
+}, 401), 'ok');
+check('registro con origen falso se rechaza', $expect(function () use ($pk, $srv, $cdJson, $mkAtt) {
+    $c = $pk->registerOptions($srv)['challenge'];
+    $pk->register(['clientDataJSON' => Passkey::b64u($cdJson('webauthn.create', $c, 'https://evil.test')), 'attestationObject' => $mkAtt(0x45)], $srv, 'iPhone');
+}, 401), 'ok');
+$reg = $pk->register(['clientDataJSON' => Passkey::b64u($cdJson('webauthn.create', $o['challenge'])), 'attestationObject' => $mkAtt(0x45)], $srv, 'iPhone');
+check('registro válido', $reg['ok'], true);
+check('la credencial quedó guardada', count($pkRepo->passkeyCredIds()), 1);
+check('reutilizar el mismo reto falla', $expect(function () use ($pk, $srv, $cdJson, $mkAtt, $o) {
+    $pk->register(['clientDataJSON' => Passkey::b64u($cdJson('webauthn.create', $o['challenge'])), 'attestationObject' => $mkAtt(0x45)], $srv, 'iPhone');
+}, 401), 'ok');
+
+$assert = function (int $flags, int $count, string $origin = 'https://cobros.test', bool $tamper = false) use ($pk, $srv, $cdJson, $rpHash, $key, $cred) {
+    $c = $pk->loginOptions($srv)['challenge'];
+    $cd = $cdJson('webauthn.get', $c, $origin);
+    $auth = $rpHash . chr($flags) . pack('N', $count);
+    openssl_sign($auth . hash('sha256', $cd, true), $sig, $key, OPENSSL_ALGO_SHA256);
+    if ($tamper) { $sig[strlen($sig) - 1] = chr(ord($sig[strlen($sig) - 1]) ^ 1); }
+    return ['id' => Passkey::b64u($cred), 'clientDataJSON' => Passkey::b64u($cd), 'authenticatorData' => Passkey::b64u($auth), 'signature' => Passkey::b64u($sig)];
+};
+$good = $assert(0x05, 1);
+$pk->verifyLogin($good, $srv, '1.1.1.1');
+check('entrada con Face ID válida', true, true);
+check('repetir la misma respuesta falla (reto de un uso)', $expect(function () use ($pk, $good, $srv) { $pk->verifyLogin($good, $srv, '1.1.1.1'); }, 401), 'ok');
+check('firma alterada falla', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 2, 'https://cobros.test', true), $srv, '2.2.2.2'); }, 401), 'ok');
+check('sin verificación de usuario falla', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x01, 3), $srv, '2.2.2.2'); }, 401), 'ok');
+check('origen falso falla', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 4, 'https://evil.test'), $srv, '2.2.2.2'); }, 401), 'ok');
+check('contador que no avanza falla', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 1), $srv, '2.2.2.2'); }, 401), 'ok');
+check('credencial desconocida falla', $expect(function () use ($pk, $assert, $srv) { $a = $assert(0x05, 9); $a['id'] = Passkey::b64u(random_bytes(32)); $pk->verifyLogin($a, $srv, '3.3.3.3'); }, 401), 'ok');
+$expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 1), $srv, '2.2.2.2'); }, 401); // 5.º fallo
+check('tras 5 fallos la IP se bloquea (429)', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 10), $srv, '2.2.2.2'); }, 429), 'ok');
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

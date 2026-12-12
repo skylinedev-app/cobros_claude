@@ -56,6 +56,15 @@
 
   <div id="offline" class="banner" role="status" aria-live="polite" hidden><span id="netmsg"></span> <button type="button" id="syncbtn" class="bannerbtn" hidden></button></div>
 
+  <div id="lock" class="lock" role="dialog" aria-modal="true" aria-label="Cobro bloqueado" hidden>
+    <div class="lockbox">
+      <span class="lockic"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg></span>
+      <h2>Cobro</h2>
+      <p id="lockmsg">Desbloquea para ver tus cobros</p>
+      <button type="button" id="unlockbtn" class="btn primary">Desbloquear con Face ID</button>
+      <button type="button" id="pwbtn" class="lnk">Usar contraseña</button>
+    </div>
+  </div>
   <main id="view" class="view" aria-live="polite"></main>
 
   <nav class="tabbar" id="tabbar" aria-label="Principal">
