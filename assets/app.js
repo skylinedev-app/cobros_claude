@@ -79,13 +79,15 @@
   function isNetFail(xhr) { return xhr.status === 0 || xhr.status >= 500; }
   function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
   function setNet(state) { net = state; renderBanner(); }
+  var lastFail = '';       // qué falló por última vez (código HTTP y ruta), para diagnosticar
   function failState() { return navigator.onLine === false ? 'offline' : 'server'; }
+  function noteFail(xhr, route) { lastFail = (xhr.status ? 'error ' + xhr.status : 'sin respuesta') + ' en ' + String(route).split('&')[0]; }
 
   function renderBanner() {
     var n = outbox().length, msg = '', cls = '';
     if (net === 'offline') { msg = 'Sin internet · usando los datos guardados'; cls = 'off'; }
-    else if (net === 'server') { msg = 'El servidor no responde · usando los datos guardados'; cls = 'srv'; }
-    if (net !== 'ok' && cacheAt) { msg += ' (' + new Date(cacheAt).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ')'; }
+    else if (net === 'server') { msg = 'El servidor no responde' + (lastFail ? ' (' + lastFail + ')' : '') + ' · usando datos guardados'; cls = 'srv'; }
+    if (net !== 'ok' && cacheAt) { msg += ' · ' + new Date(cacheAt).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
     if (n) { msg += (msg ? ' · ' : '') + (syncing ? 'sincronizando…' : n + (n === 1 ? ' cambio por sincronizar' : ' cambios por sincronizar')); cls = cls || 'pend'; }
     var $b = $('#offline');
     $('body').toggleClass('hasbanner', !!msg);
@@ -93,6 +95,7 @@
     $b.attr('class', 'banner ' + cls).prop('hidden', false);
     $('#netmsg').text(msg);
     $('#syncbtn').prop('hidden', !n).text('Ver');
+    document.body.style.setProperty('--bh', $b.outerHeight() + 'px');
   }
 
   function opLabel(op) {
@@ -149,6 +152,7 @@
       dfd.resolve(d, st, xhr);
     }).fail(function (xhr) {
       if (isNetFail(xhr)) {
+        noteFail(xhr, route);
         setNet(failState());
         if (isGet) {
           var c = route === 'me' ? null : Store.get('c:' + route);
@@ -188,7 +192,7 @@
       }).done(function () {
         saveOutbox(outbox().filter(function (x) { return x.id !== item.id; })); done++; setNet('ok'); next();
       }).fail(function (xhr) {
-        if (isNetFail(xhr)) { setNet(failState()); finish(); }
+        if (isNetFail(xhr)) { noteFail(xhr, item.route); setNet(failState()); finish(); }
         else if (xhr.status === 401) { finish(); login(); }
         else if (xhr.status === 404 && item.method === 'DELETE') { saveOutbox(outbox().filter(function (x) { return x.id !== item.id; })); next(); }
         else { saveOutbox(outbox().map(function (x) { if (x.id === item.id) { x.err = errText(xhr); } return x; })); next(); }
