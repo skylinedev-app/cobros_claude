@@ -139,6 +139,41 @@
   }
   function pendingTag(l) { return l.pend ? ' <span class="pendtag">⏳ abono pendiente ' + money(l.pend) + '</span>' : ''; }
 
+  // ---------- Versión de la interfaz ----------
+  // El servidor envía su build en cada respuesta (X-App-Build). Si es mayor que el de esta página,
+  // se limpian las cachés locales del shell y se recarga con ?v=<build> para traer los archivos nuevos.
+  var APP_BUILD = parseInt($('meta[name="app-build"]').attr('content'), 10) || 0;
+  var APP_VERSION = $('meta[name="app-version"]').attr('content') || '';
+  var pendingBuild = 0, updating = false;
+  function applyUpdate(b) {
+    if (updating) { return; }
+    updating = true;
+    try { sessionStorage.setItem('cobro.upd', String(b)); } catch (e) { /* sin sessionStorage */ }
+    var jobs = [];
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+    }
+    if (window.caches) { jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })); }
+    Promise.all(jobs).catch(function () { /* se recarga igual */ }).then(function () {
+      location.replace(location.pathname + '?v=' + b + location.hash);
+    });
+  }
+  function newBuild(b) {
+    b = parseInt(b, 10) || 0;
+    if (!b || b <= APP_BUILD || updating) { return; }
+    var tried = '';
+    try { tried = sessionStorage.getItem('cobro.upd') || ''; } catch (e) { /* nada */ }
+    if (tried === String(b)) { return; }           // ya se intentó con este build: evita bucles de recarga
+    if (Swal.isVisible()) { pendingBuild = b; $('#upd').prop('hidden', false); return; } // no interrumpir un formulario
+    applyUpdate(b);
+  }
+  $(document).ajaxComplete(function (e, xhr) { newBuild(xhr.getResponseHeader('X-App-Build')); });
+  $('#updbtn').on('click', function () { applyUpdate(pendingBuild); });
+  window.addEventListener('hashchange', function () { if (pendingBuild && !Swal.isVisible()) { applyUpdate(pendingBuild); } });
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', function (e) { if (e.data && e.data.type === 'sw-updated') { newBuild(e.data.build); } });
+  }
+
   // ---------- API ----------
   function api(method, route, data) {
     var dfd = $.Deferred(), isGet = method === 'GET', payload = data;
@@ -230,21 +265,53 @@
     return Sheet.fire({ title: title, text: text, showCancelButton: true, confirmButtonText: btn || 'Sí, eliminar', cancelButtonText: 'Cancelar', customClass: $.extend({}, CLS, { confirmButton: 'btn danger' }) });
   }
 
+  var loginCb = null;
+  function loginErr(msg) {
+    var $e = $('#loginerr');
+    $e.text(msg).prop('hidden', false).removeClass('shake');
+    void $e[0].offsetWidth; // reinicia la animación
+    $e.addClass('shake');
+  }
+  function loginDone() {
+    S.loginOpen = false;
+    $('#login').prop('hidden', true);
+    $('#pw').val('').attr('type', 'password');
+    $('#pwtoggle').text('Ver');
+    S.loaded = false;
+    var cb = loginCb; loginCb = null;
+    if (typeof cb === 'function') { cb(); }
+    route(); sync();
+  }
+  // Pantalla de entrada (a pantalla completa). onOk se ejecuta al entrar bien.
   function login(onOk) {
     if (S.loginOpen) { return; }
     S.loginOpen = true;
-    function entered() { S.loaded = false; if (typeof onOk === 'function') { onOk(); } route(); sync(); }
-    Sheet.fire({
-      title: 'Entrar', input: 'password', inputPlaceholder: 'Contraseña', inputAttributes: { autocomplete: 'current-password' },
-      allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'Entrar', showLoaderOnConfirm: true,
-      showDenyButton: pkReady(), denyButtonText: 'Face ID',
-      preConfirm: function (pw) { return api('POST', 'login', { password: pw }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); }); }
-    }).then(function (r) {
-      S.loginOpen = false;
-      if (r.isConfirmed) { entered(); }
-      else if (r.isDenied) { pkUnlock().done(entered).fail(function (e) { if (e !== 'cancel') { toast(e, 'error'); } login(onOk); }); }
-    });
+    loginCb = onOk || null;
+    Swal.close();
+    $('#loginerr').prop('hidden', true);
+    $('#loginpk').prop('hidden', !pkReady());
+    $('#login').prop('hidden', false);
+    setTimeout(function () { $('#pw').trigger('focus'); }, 120);
   }
+  $('#loginform').on('submit', function (e) {
+    e.preventDefault();
+    var pw = $('#pw').val();
+    if (!pw) { loginErr('Escribe tu contraseña'); return; }
+    var $b = $('#loginbtn').addClass('loginbtn-load').text('Entrando…');
+    $('#loginerr').prop('hidden', true);
+    api('POST', 'login', { password: pw }).done(loginDone).fail(function (xhr) {
+      loginErr(errText(xhr));
+      $('#pw').trigger('select');
+    }).always(function () { $b.removeClass('loginbtn-load').text('Entrar'); });
+  });
+  $('#pwtoggle').on('click', function () {
+    var show = $('#pw').attr('type') === 'password';
+    $('#pw').attr('type', show ? 'text' : 'password');
+    $(this).text(show ? 'Ocultar' : 'Ver').attr('aria-label', show ? 'Ocultar contraseña' : 'Mostrar contraseña');
+  });
+  $('#loginpk').on('click', function () {
+    pkUnlock().done(loginDone).fail(function (e) { if (e !== 'cancel') { loginErr(e); } });
+  });
 
   // ---------- Face ID (WebAuthn) ----------
   // El identificador de la credencial se guarda fuera del prefijo de caché: es público y sobrevive al cierre de sesión.
@@ -683,7 +750,7 @@
       if (S.deferred) { h += row('download', 'Instalar app', 'Ábrela como una app en tu pantalla de inicio', 'install'); }
       else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) { h += row('download', 'Instalar app', 'En Safari: Compartir → Añadir a pantalla de inicio', 'iosinstall'); }
     }
-    h += row('logout', 'Cerrar sesión', 'Salir y borrar los datos guardados de este teléfono', 'logout') + '</div><div class="ver">Cobro · PWA</div>';
+    h += row('logout', 'Cerrar sesión', 'Salir y borrar los datos guardados de este teléfono', 'logout') + '</div><div class="ver">Cobro · v' + esc(APP_VERSION) + (APP_BUILD ? ' · ' + APP_BUILD : '') + '</div>';
     $view.html(h);
   }
 
@@ -955,8 +1022,9 @@
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); S.deferred = e; });
 
   // ---------- Arranque ----------
-  if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* sin HTTPS/localhost no hay SW */ }); }); }
+  if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js?v=' + APP_BUILD).catch(function () { /* sin HTTPS/localhost no hay SW */ }); }); }
   renderBanner();
+  $('#loginver').text('v' + APP_VERSION);
   function boot() {
     api('GET', 'me').done(function (d) {
       if (d.autenticado) { route(); sync(); } else { login(); }

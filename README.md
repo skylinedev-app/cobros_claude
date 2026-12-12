@@ -35,7 +35,8 @@ La interfaz es mobile-first: barra inferior (Inicio · Personas · **+** · Cobr
 - **Instalar en Android/Chrome:** abre la web por HTTPS → menú ⋮ → *Instalar app* (o el botón en **Más**).
 - **Instalar en iPhone:** Safari → Compartir → *Añadir a pantalla de inicio*.
 - **Atajos:** mantener pulsado el ícono ofrece "Nuevo préstamo" y "Cobros pendientes".
-- El *service worker* (`sw.js`) guarda solo el shell (HTML/CSS/JS/íconos) para abrir al instante; **nunca guarda datos de `api/`**. Si cambias archivos del shell, sube `VERSION` en `sw.js`.
+- **Actualizaciones automáticas (sin tocar nada):** el build es la fecha de modificación más reciente de los archivos de la interfaz (`src/Build.php`), así que sube solo con cada `git pull`. `index.php` sirve la página sin caché y con `?v=<build>` en css/js; **cada respuesta de la API trae `X-App-Build`** y, si es mayor que el de la app abierta, la app limpia su caché local y recarga con `?v=<build>` (si hay un formulario abierto, muestra "Hay una versión nueva · Actualizar" en vez de interrumpirte). El service worker se registra como `sw.js?v=<build>`: páginas primero por red (4 s máx.), archivos con `?v=` inmutables en caché, y **nunca guarda datos de `api/`**. La versión visible está en *Más* y en la pantalla de entrada (`Build::VERSION`; súbela cuando quieras una etiqueta legible). Despliega siempre con `git pull` (no copies archivos preservando fechas antiguas).
+- **Entrada:** pantalla completa con la identidad de la app (contraseña con "Ver", error con animación y botón de Face ID si está activado).
 - Regenerar íconos: `php bin/make-icons.php` (requiere GD).
 - Los service workers exigen **HTTPS** (o `localhost`).
 

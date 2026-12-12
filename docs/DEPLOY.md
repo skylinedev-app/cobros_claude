@@ -10,7 +10,7 @@ git add -A && git commit -m "Cobro v2"
 git remote add origin <tu-repo> && git push -u origin main
 ```
 En el hosting (cPanel → *Git Version Control* → Clone, o por SSH `git clone`/`git pull`), apunta el subdominio a la carpeta clonada.
-Después de cada `git pull` **sube `VERSION` en `sw.js`** si cambiaste archivos de la interfaz (ya está en `cobro-v4`).
+Después de cada `git pull` **no hay que hacer nada más**: la versión de la interfaz se calcula sola (fecha de los archivos), la app la detecta en la siguiente petición a la API y se actualiza sola (con un aviso si tienes un formulario abierto). `index.php` debe poder ejecutarse como página de inicio (`DirectoryIndex index.php`, ya está en `.htaccess`).
 
 ## 2. Subir la base de datos que ya tienes (fuera de git)
 Haz esto **antes de abrir la web por primera vez** (si no, el servidor crea una base vacía y tendrías que reemplazarla).

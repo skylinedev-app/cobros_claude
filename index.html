@@ -65,6 +65,23 @@
       <button type="button" id="pwbtn" class="lnk">Usar contraseña</button>
     </div>
   </div>
+  <div id="login" class="loginview" role="dialog" aria-modal="true" aria-label="Entrar a Cobro" hidden>
+    <form id="loginform" class="loginbox" autocomplete="on" novalidate>
+      <img class="loginlogo" src="assets/icons/icon-192.png" width="84" height="84" alt="">
+      <h1>Cobro</h1>
+      <p class="loginsub">Tus préstamos, siempre al día</p>
+      <input type="text" name="username" value="cobro" autocomplete="username" class="srOnly" tabindex="-1" aria-hidden="true">
+      <div class="pwfield">
+        <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña" autocapitalize="none" spellcheck="false">
+        <button type="button" id="pwtoggle" class="pwtoggle" aria-label="Mostrar contraseña">Ver</button>
+      </div>
+      <div id="loginerr" class="loginerr" role="alert" hidden></div>
+      <button type="submit" id="loginbtn" class="btn primary block">Entrar</button>
+      <button type="button" id="loginpk" class="btn block" hidden>Entrar con Face ID</button>
+    </form>
+    <div class="loginfoot" id="loginver"></div>
+  </div>
+  <div id="upd" class="updbar" role="status" hidden><span>Hay una versión nueva</span> <button type="button" id="updbtn" class="bannerbtn">Actualizar</button></div>
   <main id="view" class="view" aria-live="polite"></main>
 
   <nav class="tabbar" id="tabbar" aria-label="Principal">

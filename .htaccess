@@ -2,6 +2,8 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  # index.html estático nunca se sirve directo: pasa por index.php (versionado y sin caché)
+  RewriteRule ^index\.html$ index.php [L]
 </IfModule>
 
 # Nunca servir config, documentos internos ni bases de datos
@@ -18,14 +20,14 @@
 # PWA: tipo MIME del manifest y service worker siempre fresco
 AddType application/manifest+json .webmanifest
 <IfModule mod_headers.c>
-  <FilesMatch "^sw\.js$">
+  <FilesMatch "^(sw\.js|index\.php|manifest\.webmanifest)$">
     Header set Cache-Control "no-cache"
   </FilesMatch>
 </IfModule>
 
 # src/, bin/, cron/, tests/ y docs/ llevan su propio .htaccess que bloquea todo
 Options -Indexes
-DirectoryIndex index.html
+DirectoryIndex index.php index.html
 
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"

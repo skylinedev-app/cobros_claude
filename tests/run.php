@@ -437,5 +437,19 @@ check('credencial desconocida falla', $expect(function () use ($pk, $assert, $sr
 $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 1), $srv, '2.2.2.2'); }, 401); // 5.º fallo
 check('tras 5 fallos la IP se bloquea (429)', $expect(function () use ($pk, $assert, $srv) { $pk->verifyLogin($assert(0x05, 10), $srv, '2.2.2.2'); }, 429), 'ok');
 
+
+echo "Build (versión de la interfaz)\n";
+$bid = Build::id();
+check('el build es un número de fecha válido', $bid > 1700000000, true);
+$tpl = '<meta charset="utf-8"><link rel="stylesheet" href="assets/app.css"><script src="assets/theme.js"></script><script src="assets/app.js"></script>';
+$out = Build::render($tpl, 1234567890);
+check('css versionado', strpos($out, 'assets/app.css?v=1234567890') !== false, true);
+check('js versionado', strpos($out, 'assets/app.js?v=1234567890') !== false, true);
+check('theme versionado', strpos($out, 'assets/theme.js?v=1234567890') !== false, true);
+check('etiqueta app-build', strpos($out, '<meta name="app-build" content="1234567890">') !== false, true);
+check('etiqueta app-version', strpos($out, 'name="app-version"') !== false, true);
+check('la etiqueta va justo tras el charset', strpos($out, '<meta charset="utf-8">') < strpos($out, 'app-build'), true);
+check('renderizar dos veces con otro build cambia las URLs', strpos(Build::render($tpl, 99), '?v=99') !== false, true);
+
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

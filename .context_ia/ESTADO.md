@@ -32,6 +32,11 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - Desplegado en https://cobros.skylinedev.top (git, rama master, remoto skylinedev-app/cobros_claude). Bugs de producción corregidos: CSP `connect-src` para el CDN (sw.js), y la BD real quedó en v2 sin tabla `idempotency` → migración v3 de reparación. El aviso de red ahora muestra el código/ruta del fallo.
 - Face ID (WebAuthn): `src/Passkey.php`, tabla `passkeys` (migración v4, `Db::LATEST=4`), rutas `passkey/options|login` (sin sesión) y `passkey/register-options|register`, `passkeys`, `DELETE passkeys/ID` (con sesión web). Cliente: pantalla `#lock`, `pkEnable/pkUnlock/tryUnlock` en `assets/app.js`, fila en **Más**, botón "Face ID" en el login. Flag local `cobro.pk` (id de credencial, sobrevive al logout). `sw.js` cobro-v6. 136 pruebas (incluye registro/entrada con clave P-256 real). NO verificado con biometría real (solo en iPhone del usuario).
 
+### 6ª tanda (2026-12-11): login nuevo y actualización por versión
+- Login a pantalla completa (`#login` en `index.html`, `login()` en `app.js`; ya no es un Swal). Error animado, botón Ver/Ocultar, Face ID si está activo.
+- Versionado: `src/Build.php` (`id()` = mtime máx. del shell, `VERSION`='1.2.0'), `index.php` (página dinámica sin caché con `?v=` y `<meta name="app-build">`), cabecera `X-App-Build` en toda la API + `build` en `me`, cliente: `newBuild/applyUpdate` (limpia SW y cachés y recarga `/?v=N`; guard `sessionStorage cobro.upd` contra bucles). `sw.js` ahora se registra `sw.js?v=N` (caché `cobro-N`, red primero para páginas, `?v=` inmutable, avisa `sw-updated`). `.htaccess`: `DirectoryIndex index.php`, `index.html` se reescribe a `index.php`. 144 pruebas. Verificado en navegador con mock (login OK/KO, actualización 1000→2000). NO verificado: el service worker real (el panel no lo permite), Apache real.
+- Transición: los teléfonos con el SW viejo (v6) necesitan una apertura extra tras el primer despliegue.
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.

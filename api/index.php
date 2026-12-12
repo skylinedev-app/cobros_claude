@@ -7,6 +7,7 @@ ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store');
+header('X-App-Build: ' . Build::id());
 
 function out(int $status, array $payload): void
 {
@@ -60,7 +61,7 @@ try {
         out(200, ['ok' => true]);
     }
     if ($route === 'me') {
-        out(200, ['ok' => true, 'autenticado' => $auth->method($_SERVER) !== null]);
+        out(200, ['ok' => true, 'autenticado' => $auth->method($_SERVER) !== null, 'build' => Build::id(), 'version' => Build::VERSION]);
     }
 
     $how = $auth->method($_SERVER);

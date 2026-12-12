@@ -12,6 +12,7 @@ require_once __DIR__ . '/Ledger.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/Auth.php';
 require_once __DIR__ . '/Passkey.php';
+require_once __DIR__ . '/Build.php';
 require_once __DIR__ . '/Backup.php';
 
 /** Carga config.php (generado por bin/setup.php). */
