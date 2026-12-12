@@ -74,5 +74,8 @@ try {
     out($e->status, ['ok' => false, 'error' => $e->getMessage()]);
 } catch (Throwable $e) {
     error_log('[cobro] ' . $e);
+    if ($e instanceof RuntimeException && strpos($e->getMessage(), 'Falta config.php') === 0) {
+        out(503, ['ok' => false, 'error' => 'Servidor sin configurar: falta config.php (súbelo o ejecuta php bin/setup.php)']);
+    }
     out(500, ['ok' => false, 'error' => 'Error interno']);
 }
