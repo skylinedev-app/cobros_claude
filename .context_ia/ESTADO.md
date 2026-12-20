@@ -45,6 +45,10 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - `Api`: `settings` (GET/PUT; `DEFAULT_RATE`=10; guarda `last_*` al crear préstamo), `stats` (gran dia|semana|mes, meses 1|3|6, `previo`). Préstamo nuevo sin `rate` → interés por defecto.
 - Cliente: caché/cola por espacio (`cobro.v1.s-<slug>.`), login con campo Espacio y enlace "Panel administrativo", vista `#/admin`, `prefsForm`, `personPicker` (autocompletar con bloqueo, envía `person_id`), tarjeta "Movimiento" con segmentos. `Build::VERSION`=1.4.0. 171 pruebas + 23 HTTP (php-cgi, `scratchpad/http.py`).
 
+### 9ª tanda (2026-12-19): correo/enlaces y mensaje editable con historial
+- Migración v7 (`spaces.email`, `token_hash`, `token_expires`, `token_kind`). `src/Mailer.php` (mail() + `baseUrl`). `Spaces::issueLink/byToken/setPasswordWithToken`; rutas públicas `recover`, `token`, `token/password` en `api/index.php`; `admin/spaces` acepta `correo`, contraseña opcional (invitación) y `enviar_enlace`.
+- `Calculator::simulate(..., &$log)` + `Calculator::history()`; `Ledger::historyText()`; recordatorios traen `historial`; el mensaje ya no lleva "#id". Cliente: `openWa` abre hoja editable con casilla de historial (enlace real a wa.me), `linkSheet`, botones Correo/Enviar enlace, "¿Olvidaste tu contraseña?", pantalla `?t=` para crear contraseña. `Build::VERSION`=1.5.0. 177 pruebas + 19 HTTP (`scratchpad/http2.py`). NO verificado: entrega real de correo (mail() del hosting).
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.

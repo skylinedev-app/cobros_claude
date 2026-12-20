@@ -45,7 +45,7 @@ final class Calculator
      * Estado exacto a la fecha $asOf.
      * @return array{capital:int,interes:int,pagado_interes:int,pagado_capital:int,exceso:int,total_pagado:int,periodos:int,proximo:?string}
      */
-    public static function simulate(array $loan, array $payments, string $asOf): array
+    public static function simulate(array $loan, array $payments, string $asOf, ?array &$log = null): array
     {
         $start = (string) $loan['start_date'];
         $rate = ((float) $loan['rate']) / 100;
@@ -86,7 +86,11 @@ final class Calculator
 
         foreach ($events as $e) {
             if ($e[3] === null) {
-                $interest += (int) round(($capital + $interest) * $rate);
+                $charge = (int) round(($capital + $interest) * $rate);
+                if ($log !== null) {
+                    $log[] = ['t' => 'interes', 'fecha' => $e[0], 'monto' => $charge, 'saldo_antes' => $capital + $interest];
+                }
+                $interest += $charge;
                 $periods++;
                 continue;
             }
@@ -100,9 +104,42 @@ final class Calculator
             $capital -= $toC;
             $paidC += $toC;
             $excess += $left - $toC;
+            if ($log !== null) {
+                $log[] = ['t' => 'abono', 'fecha' => $e[0], 'monto' => $amount, 'a_interes' => $toI, 'a_capital' => $toC];
+            }
         }
         return ['capital' => $capital, 'interes' => $interest, 'pagado_interes' => $paidI, 'pagado_capital' => $paidC,
             'exceso' => $excess, 'total_pagado' => $total, 'periodos' => $periods, 'proximo' => $next];
+    }
+
+    /**
+     * Historial mes a mes (como en el cuaderno): un bloque por mes con el saldo al cumplirse el mes,
+     * el interés cobrado y los abonos de ese mes. Usa el mismo motor que el saldo, así que cuadra exacto.
+     * @return array{bloques: array<int,array{fecha:string,saldo:int,interes:int,abonos:array}>, saldo:int}
+     */
+    public static function history(array $loan, array $payments, ?string $asOf = null): array
+    {
+        $asOf = $asOf ?: date('Y-m-d');
+        usort($payments, function ($x, $y) {
+            return strcmp((string) $x['paid_at'], (string) $y['paid_at']) ?: ((int) ($x['id'] ?? 0) <=> (int) ($y['id'] ?? 0));
+        });
+        $log = [];
+        $s = self::simulate($loan, $payments, $asOf, $log);
+        $blocks = [];
+        foreach ($log as $e) {
+            if ($e['t'] === 'interes') {
+                $blocks[] = ['fecha' => $e['fecha'], 'saldo' => $e['saldo_antes'], 'interes' => $e['monto'], 'abonos' => []];
+                continue;
+            }
+            if (!$blocks) { // préstamo sin interés: un solo bloque desde el inicio
+                $blocks[] = ['fecha' => (string) $loan['start_date'], 'saldo' => (int) $loan['principal'], 'interes' => 0, 'abonos' => []];
+            }
+            $blocks[count($blocks) - 1]['abonos'][] = ['fecha' => $e['fecha'], 'monto' => $e['monto']];
+        }
+        if (!$blocks) {
+            $blocks[] = ['fecha' => (string) $loan['start_date'], 'saldo' => (int) $loan['principal'], 'interes' => 0, 'abonos' => []];
+        }
+        return ['bloques' => $blocks, 'saldo' => $s['capital'] + $s['interes']];
     }
 
     /**

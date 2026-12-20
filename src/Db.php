@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 6;
+    private const LATEST = 7;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -167,6 +167,16 @@ final class Db
                 created_at TEXT NOT NULL
             )");
             $pdo->exec('PRAGMA user_version = 6');
+        }
+        if ($v < 7) {
+            // Correo del espacio (recuperar contraseña) y enlace de un solo uso (invitación / restablecer)
+            $cols = array_column($pdo->query('PRAGMA table_info(spaces)')->fetchAll(), 'name');
+            foreach (['email TEXT', 'token_hash TEXT', 'token_expires INTEGER', 'token_kind TEXT'] as $col) {
+                if (!in_array(explode(' ', $col)[0], $cols, true)) {
+                    $pdo->exec('ALTER TABLE spaces ADD COLUMN ' . $col);
+                }
+            }
+            $pdo->exec('PRAGMA user_version = 7');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

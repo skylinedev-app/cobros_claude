@@ -415,7 +415,7 @@ final class Repo
 
     public function listSpaces(): array
     {
-        return $this->pdo->query('SELECT id, slug, name, active, created_at FROM spaces ORDER BY id')->fetchAll();
+        return $this->pdo->query('SELECT id, slug, name, email, active, created_at, token_kind, token_expires FROM spaces ORDER BY id')->fetchAll();
     }
 
     public function getSpace(int $id): ?array
@@ -443,11 +443,24 @@ final class Repo
 
     public function updateSpace(int $id, array $f): void
     {
-        foreach (['name', 'password_hash', 'active'] as $k) {
+        foreach (['name', 'password_hash', 'active', 'email'] as $k) {
             if (array_key_exists($k, $f)) {
                 $this->pdo->prepare("UPDATE spaces SET $k = ? WHERE id = ?")->execute([$f[$k], $id]);
             }
         }
+    }
+
+    public function setSpaceToken(int $id, ?string $hash, ?int $expires, ?string $kind): void
+    {
+        $this->pdo->prepare('UPDATE spaces SET token_hash = ?, token_expires = ?, token_kind = ? WHERE id = ?')->execute([$hash, $expires, $kind, $id]);
+    }
+
+    public function spaceByToken(string $hash): ?array
+    {
+        $st = $this->pdo->prepare('SELECT * FROM spaces WHERE token_hash = ? AND token_expires > ? AND active = 1');
+        $st->execute([$hash, time()]);
+        $r = $st->fetch();
+        return $r ?: null;
     }
 
     // ---------- Face ID / passkeys ----------

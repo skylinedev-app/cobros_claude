@@ -319,9 +319,55 @@
     $('.loginsub').text(on ? 'Administración de espacios' : 'Tus préstamos, siempre al día');
   }
   $('#adminlink').on('click', function () { adminMode(!wantAdmin); $('#pw').trigger('focus'); });
+  $('#forgotlink').on('click', function () {
+    Sheet.fire({
+      title: 'Recuperar contraseña', input: 'text', inputValue: $.trim($('#space').val()), inputPlaceholder: 'Tu usuario (espacio)', inputAttributes: { autocapitalize: 'none', spellcheck: 'false' },
+      html: '<p class="hint" style="margin:0">Te enviamos un enlace al correo registrado en tu espacio. Si eres el administrador, tu contraseña se cambia en el servidor (config.php).</p>',
+      showCancelButton: true, confirmButtonText: 'Enviar enlace', cancelButtonText: 'Cancelar', showLoaderOnConfirm: true,
+      preConfirm: function (u) {
+        if (!$.trim(u)) { Swal.showValidationMessage('Escribe tu usuario'); return false; }
+        return api('POST', 'recover', { espacio: $.trim(u) }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
+      }
+    }).then(function (r) { if (r.isConfirmed && r.value) { Sheet.fire({ title: 'Revisa tu correo', text: r.value.texto, confirmButtonText: 'Listo' }); } });
+  });
+  // Enlace del correo (?t=...): crear la contraseña y entrar
+  var setToken = null;
+  function tokenMode(info) {
+    S.loginOpen = true;
+    $('#spacewrap, #loginpk, #adminlink, #forgotlink').prop('hidden', true);
+    $('#pw2wrap').prop('hidden', false);
+    $('#loginform h1').text('Hola, ' + String(info.nombre).split(' ')[0]);
+    $('.loginsub').text((info.tipo === 'invite' ? 'Crea tu contraseña para tu espacio ' : 'Crea una contraseña nueva para tu espacio ') + info.usuario);
+    $('#pw').attr({ placeholder: 'Contraseña nueva (mín. 6)', autocomplete: 'new-password' });
+    $('#loginbtn').text('Guardar y entrar');
+    $('#loginerr').prop('hidden', true);
+    $('#login').prop('hidden', false);
+    setTimeout(function () { $('#pw').trigger('focus'); }, 120);
+  }
+  function startFromToken(t) {
+    setToken = t;
+    history.replaceState(null, '', location.pathname + '#/inicio'); // el enlace no queda en el historial ni en la barra
+    $('#login').prop('hidden', false);
+    api('POST', 'token', { token: t }).done(tokenMode).fail(function (xhr) {
+      setToken = null; S.loginOpen = false; login(); loginErr(errText(xhr));
+    });
+  }
   $('#loginform').on('submit', function (e) {
     e.preventDefault();
     var pw = $('#pw').val();
+    if (setToken) {
+      if (String(pw).length < 6) { loginErr('La contraseña debe tener al menos 6 caracteres'); return; }
+      if (pw !== $('#pw2').val()) { loginErr('Las contraseñas no coinciden'); return; }
+      var $s = $('#loginbtn').addClass('loginbtn-load').text('Guardando…');
+      api('POST', 'token/password', { token: setToken, password: pw }).done(function (r) {
+        setToken = null; $('#pw2').val(''); $('#pw2wrap').prop('hidden', true);
+        $('#loginform h1').text('Cobro'); $('#pw').attr({ placeholder: 'Contraseña', autocomplete: 'current-password' }); $('#forgotlink, #adminlink').prop('hidden', false);
+        setSpace(r.espacio.slug, r.espacio.name, false);
+        toast('Contraseña creada. ¡Bienvenido!');
+        loginDone();
+      }).fail(function (xhr) { loginErr(errText(xhr)); }).always(function () { $s.removeClass('loginbtn-load').text(setToken ? 'Guardar y entrar' : 'Entrar'); });
+      return;
+    }
     if (!pw) { loginErr('Escribe tu contraseña'); return; }
     var $b = $('#loginbtn').addClass('loginbtn-load').text('Entrando…');
     $('#loginerr').prop('hidden', true);
@@ -637,7 +683,7 @@
     var loans = '';
     r.prestamos.forEach(function (p) {
       var q = p.proxima_cuota, extra = q ? 'Cuota ' + q.n + '/' + p.cuotas_total + ' · ' + money(q.restante) + ' · ' + shortDate(q.fecha) : (p.due_date ? 'Vence ' + shortDate(p.due_date) : '');
-      loans += '<div class="lrow rl"><span>#' + p.id + (extra ? ' <small>' + esc(extra) + '</small>' : '') + '</span><b class="num ' + (p.estado === 'vencido' ? 'bad' : '') + '">' + money(p.saldo) + '</b></div>';
+      loans += '<div class="lrow rl"><span>' + (r.prestamos.length > 1 && p.start_date ? 'Del ' + esc(shortDate(p.start_date)) : 'Préstamo') + (extra ? ' <small>' + esc(extra) + '</small>' : '') + '</span><b class="num ' + (p.estado === 'vencido' ? 'bad' : '') + '">' + money(p.saldo) + '</b></div>';
     });
     var sent = r.enviado ? '<button class="check on" data-act="unsent" data-id="' + r.person_id + '" aria-label="Quitar check">' + ic('check', 'sm') + '</button>' : '<button class="check" data-act="sent" data-id="' + r.person_id + '" aria-label="Marcar como recordado">' + ic('check', 'sm') + '</button>';
     var wa = r.phone ? '<button class="btn sm primary" data-act="wa" data-id="' + r.person_id + '">' + ic('chat', 'sm') + (r.enviado ? ' Reenviar' : ' WhatsApp') + '</button>' : '<button class="btn sm" data-act="editperson" data-id="' + r.person_id + '">' + ic('phone', 'sm') + ' Agregar teléfono</button>';
@@ -1014,7 +1060,10 @@
         h += '<div class="card">';
         sp.forEach(function (s) {
           h += '<div class="item spaceitem" style="cursor:default">' + av(s.name) + '<div class="main"><div class="t">' + esc(s.name) + ' ' + (s.active ? '<span class="tag pagado">activo</span>' : '<span class="tag vencido">desactivado</span>') + '</div><div class="s">Usuario: <b>' + esc(s.slug) + '</b> · ' + esc(kb(s.bytes)) + ' · desde ' + esc(shortDate(s.created_at)) + '</div>' +
-            '<div class="spacebtns"><button class="btn sm" data-act="spacepw" data-id="' + s.id + '" data-name="' + esc(s.name) + '">Cambiar clave</button><button class="btn sm ' + (s.active ? 'danger' : 'primary') + '" data-act="spacetoggle" data-id="' + s.id + '" data-on="' + (s.active ? 1 : 0) + '" data-name="' + esc(s.name) + '">' + (s.active ? 'Desactivar' : 'Activar') + '</button></div></div></div>';
+            '<div class="s">' + (s.email ? esc(s.email) : 'Sin correo') + (s.invitacion_pendiente ? ' · <span class="tag activo">invitación pendiente</span>' : '') + '</div>' +
+            '<div class="spacebtns"><button class="btn sm" data-act="spacemail" data-id="' + s.id + '" data-name="' + esc(s.name) + '" data-mail="' + esc(s.email || '') + '">Correo</button>' +
+            '<button class="btn sm" data-act="spacelink" data-id="' + s.id + '" data-name="' + esc(s.name) + '" data-mail="' + esc(s.email || '') + '">Enviar enlace</button>' +
+            '<button class="btn sm" data-act="spacepw" data-id="' + s.id + '" data-name="' + esc(s.name) + '">Cambiar clave</button><button class="btn sm ' + (s.active ? 'danger' : 'primary') + '" data-act="spacetoggle" data-id="' + s.id + '" data-on="' + (s.active ? 1 : 0) + '" data-name="' + esc(s.name) + '">' + (s.active ? 'Desactivar' : 'Activar') + '</button></div></div></div>';
         });
         h += '</div>';
       }
@@ -1024,13 +1073,29 @@
       else { fail(xhr); location.hash = '#/inicio'; }
     });
   }
+  // Muestra el resultado y, si hay enlace, permite copiarlo o mandarlo por WhatsApp (por si el correo no llega)
+  function linkSheet(title, d) {
+    var h = '<p>' + esc(d.texto) + '</p>';
+    if (d.enlace) {
+      h += '<input id="lk" class="sheet-input" readonly value="' + esc(d.enlace) + '">' +
+        '<div class="quick" style="margin-top:8px"><button type="button" class="btn" id="lkcopy">Copiar enlace</button>' +
+        '<a class="btn primary" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('Tu acceso a Cobro: ' + d.enlace) + '">WhatsApp</a></div>';
+    }
+    Sheet.fire({ title: title, confirmButtonText: 'Listo', html: h, didOpen: function () {
+      $('#lkcopy').on('click', function () {
+        var t = $('#lk').val();
+        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Enlace copiado'); }, function () { $('#lk').trigger('select'); document.execCommand('copy'); toast('Enlace copiado'); });
+      });
+    } });
+  }
   function spaceForm() {
     Sheet.fire({
       title: 'Nuevo espacio', showCancelButton: true, confirmButtonText: 'Crear', cancelButtonText: 'Cancelar', focusConfirm: false, showLoaderOnConfirm: true,
       html: field('n_name', 'Nombre de la persona', '', 'text', 'autocapitalize="words" maxlength="60"') +
         field('n_user', 'Usuario para entrar', '', 'text', 'autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="30" placeholder="ej. ana"') +
-        field('n_pw', 'Contraseña (mín. 6)', '', 'text', 'autocapitalize="none" autocomplete="new-password" spellcheck="false"') +
-        '<p class="hint">Envíale el usuario y la contraseña. En la pantalla de entrada escribe el usuario en "Espacio".</p>',
+        field('n_mail', 'Correo (para su enlace y recuperar la contraseña)', '', 'email', 'autocapitalize="none" autocomplete="off" spellcheck="false" inputmode="email"') +
+        field('n_pw', 'Contraseña (opcional)', '', 'text', 'autocapitalize="none" autocomplete="new-password" spellcheck="false" placeholder="Vacía: la crea con el enlace del correo"') +
+        '<p class="hint">Con correo y sin contraseña, le llega un enlace para crear la suya. En la entrada escribe su usuario en "Espacio".</p>',
       didOpen: function () {
         var touched = false;
         $('#n_user').on('input', function () { touched = true; });
@@ -1038,12 +1103,14 @@
       },
       preConfirm: function () {
         if (!v('n_name')) { Swal.showValidationMessage('Falta el nombre'); return false; }
-        if (String($('#n_pw').val()).length < 6) { Swal.showValidationMessage('La contraseña debe tener al menos 6 caracteres'); return false; }
-        return api('POST', 'admin/spaces', { nombre: v('n_name'), usuario: v('n_user'), password: $('#n_pw').val() }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
+        var pw = String($('#n_pw').val());
+        if (!pw && !v('n_mail')) { Swal.showValidationMessage('Escribe un correo o una contraseña'); return false; }
+        if (pw && pw.length < 6) { Swal.showValidationMessage('La contraseña debe tener al menos 6 caracteres'); return false; }
+        return api('POST', 'admin/spaces', { nombre: v('n_name'), usuario: v('n_user'), correo: v('n_mail') || null, password: pw || null }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
       }
     }).then(function (r) {
       if (!r.isConfirmed || !r.value) { return; }
-      Sheet.fire({ title: 'Espacio creado', confirmButtonText: 'Listo', html: '<p>' + esc(r.value.texto) + '</p>' });
+      linkSheet('Espacio creado', r.value);
       adminView();
     });
   }
@@ -1108,12 +1175,38 @@
   }
 
   // ---------- Acciones ----------
+  // Antes de enviar: el mensaje se puede revisar y editar, y opcionalmente llevar el historial mes a mes.
+  // El botón es un enlace real (toque directo) para que el navegador del teléfono no lo bloquee.
   function openWa(pid) {
     var r = remOf(pid), p = S.persons.filter(function (x) { return x.id === pid; })[0];
-    var url = r ? waUrl(r.phone, r.mensaje) : (p ? waUrl(p.phone, 'Hola ' + String(p.name).split(' ')[0]) : '');
-    if (!url) { toast('Esta persona no tiene teléfono', 'info'); return; }
-    window.open(url, '_blank', 'noopener');
-    if (r && !r.enviado) { api('POST', 'reminders', { person_id: pid }).done(function () { reload(); }).fail(fail); }
+    var phone = r ? r.phone : (p ? p.phone : '');
+    if (!waUrl(phone, 'x')) { toast('Esta persona no tiene teléfono', 'info'); return; }
+    var base = r ? r.mensaje : 'Hola ' + String(p.name).split(' ')[0] + ',';
+    var hist = r && r.historial ? r.historial : '';
+    Sheet.fire({
+      title: 'Mensaje para ' + esc(String((r || p).name).split(' ')[0]), showConfirmButton: false, showCancelButton: true, cancelButtonText: 'Cancelar',
+      html: '<p class="hint" style="margin:0 0 6px">Revísalo y cámbialo si quieres antes de enviarlo.</p>' +
+        '<textarea id="wa_txt" rows="11" class="watxt">' + esc(base) + '</textarea>' +
+        (hist ? '<label class="wacheck"><input type="checkbox" id="wa_hist"> Incluir el historial del crédito (mes a mes)</label>' : '') +
+        '<a id="wa_go" class="btn primary block" target="_blank" rel="noopener" style="margin-top:10px">' + ic('chat', 'sm') + ' Enviar por WhatsApp</a>',
+      didOpen: function () {
+        var $t = $('#wa_txt'), sep = '\n\n';
+        function link() { $('#wa_go').attr('href', waUrl(phone, $t.val())); }
+        $t.on('input', link);
+        $('#wa_hist').on('change', function () {
+          var v = $t.val();
+          if (this.checked) { if (v.indexOf(hist) === -1) { $t.val(v.replace(/\s+$/, '') + sep + hist); } }
+          else { $t.val(v.replace(sep + hist, '').replace(hist, '')); }
+          link();
+        });
+        $('#wa_go').on('click', function () {
+          if (!$.trim($t.val())) { return false; }
+          setTimeout(function () { Swal.close(); }, 50);
+          if (r && !r.enviado) { api('POST', 'reminders', { person_id: pid }).done(function () { reload(); }).fail(fail); }
+        });
+        link();
+      }
+    });
   }
   var actions = {
     person: function ($b) { location.hash = '#/persona/' + $b.data('id'); },
@@ -1135,6 +1228,19 @@
     prefs: prefsForm,
     goadmin: function () { if (location.hash === '#/admin') { adminView(); } else { location.hash = '#/admin'; } },
     newspace: spaceForm,
+    spacemail: function ($b) {
+      var id = $b.data('id');
+      Sheet.fire({ title: 'Correo de ' + esc($b.data('name')), input: 'email', inputValue: $b.data('mail') || '', inputAttributes: { autocapitalize: 'none' }, showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', showLoaderOnConfirm: true,
+        preConfirm: function (m) { return api('PUT', 'admin/spaces/' + id, { correo: m || null }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); }); }
+      }).then(function (r) { if (r.isConfirmed && r.value) { toast('Correo guardado'); adminView(); } });
+    },
+    spacelink: function ($b) {
+      var id = $b.data('id');
+      danger('¿Enviar enlace a ' + $b.data('name') + '?', ($b.data('mail') ? 'Le llega a ' + $b.data('mail') + ' para crear una contraseña nueva (vence en 2 horas).' : 'No tiene correo: te mostraré el enlace para que se lo compartas.'), 'Enviar').then(function (r) {
+        if (!r.isConfirmed) { return; }
+        api('PUT', 'admin/spaces/' + id, { enviar_enlace: true }).done(function (d) { linkSheet('Enlace', d); }).fail(fail);
+      });
+    },
     spacepw: function ($b) {
       var id = $b.data('id');
       Sheet.fire({ title: 'Nueva contraseña', text: 'Para ' + $b.data('name'), input: 'text', inputAttributes: { autocapitalize: 'none', autocomplete: 'new-password' }, showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', showLoaderOnConfirm: true,
@@ -1276,5 +1382,7 @@
     if (document.hidden) { hiddenAt = Date.now(); }
     else if (pkReady() && booted && !locked && hiddenAt && Date.now() - hiddenAt > 30000) { lockUI(true); }
   });
-  if (pkReady()) { lockUI(true); setTimeout(function () { tryUnlock(true); }, 300); } else { booted = true; boot(); }
+  var urlToken = new URLSearchParams(location.search).get('t');
+  if (urlToken && /^[A-Za-z0-9_-]{40,60}$/.test(urlToken)) { booted = true; startFromToken(urlToken); }
+  else if (pkReady()) { lockUI(true); setTimeout(function () { tryUnlock(true); }, 300); } else { booted = true; boot(); }
 })(jQuery);

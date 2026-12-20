@@ -9,6 +9,8 @@ declare(strict_types=1);
 final class Spaces
 {
     public const MIN_PASSWORD = 6;
+    private const INVITE_TTL = 259200; // 72 h
+    private const RESET_TTL = 7200;    // 2 h
 
     /** Normaliza y valida un usuario de espacio ("Ana María" → "ana-maria"). */
     public static function slug(string $s): string
@@ -63,7 +65,69 @@ final class Spaces
 
     // ---------- Administración (solo el espacio principal) ----------
 
-    public static function adminRoute(array $cfg, Repo $main, string $method, string $route, array $b): array
+    // ---------- Enlaces de un solo uso (crear o restablecer la contraseña) ----------
+
+    /** Emite un enlace nuevo (invalida el anterior) y lo envía al correo del espacio si tiene. */
+    public static function issueLink(array $cfg, Repo $main, array $space, string $kind, array $server): array
+    {
+        $raw = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        $ttl = $kind === 'invite' ? self::INVITE_TTL : self::RESET_TTL;
+        $main->setSpaceToken((int) $space['id'], hash('sha256', $raw), time() + $ttl, $kind);
+        $link = Mailer::baseUrl($server) . '?t=' . $raw;
+        $sent = false;
+        if (!empty($space['email'])) {
+            $host = (string) ($server['HTTP_HOST'] ?? 'localhost');
+            if ($kind === 'invite') {
+                $subject = 'Tu espacio en Cobro está listo';
+                $body = "Hola " . $space['name'] . ",\n\nTe crearon un espacio en Cobro para registrar tus préstamos.\n\n"
+                    . "Tu usuario: " . $space['slug'] . "\n\nAbre este enlace para crear tu contraseña (vence en 72 horas):\n" . $link
+                    . "\n\nDespués entra con tu usuario y esa contraseña.\n";
+            } else {
+                $subject = 'Restablecer tu contraseña de Cobro';
+                $body = "Hola " . $space['name'] . ",\n\nPediste cambiar la contraseña de tu espacio (usuario " . $space['slug'] . ").\n\n"
+                    . "Abre este enlace para crear una nueva (vence en 2 horas):\n" . $link
+                    . "\n\nSi no fuiste tú, ignora este correo: tu contraseña no cambia.\n";
+            }
+            $sent = Mailer::send($cfg, (string) $space['email'], $subject, $body, $host);
+        }
+        return ['enlace' => $link, 'correo_enviado' => $sent];
+    }
+
+    /** Espacio dueño de un enlace vigente, o null. */
+    public static function byToken(Repo $main, $raw): ?array
+    {
+        if (!is_string($raw) || !preg_match('/^[A-Za-z0-9_-]{40,60}$/', $raw)) {
+            return null;
+        }
+        return $main->spaceByToken(hash('sha256', $raw));
+    }
+
+    /** Fija la contraseña con un enlace vigente (lo consume) y devuelve el espacio. */
+    public static function setPasswordWithToken(Repo $main, $raw, $pw): array
+    {
+        $s = self::byToken($main, $raw);
+        if (!$s) {
+            throw new ApiException(404, 'El enlace no es válido o ya venció. Pide uno nuevo.');
+        }
+        $main->updateSpace((int) $s['id'], ['password_hash' => password_hash(self::password($pw), PASSWORD_DEFAULT)]);
+        $main->setSpaceToken((int) $s['id'], null, null, null);
+        return $s;
+    }
+
+    private static function emailField(array $b): ?string
+    {
+        $e = $b['email'] ?? $b['correo'] ?? null;
+        if ($e === null || (is_string($e) && trim($e) === '')) {
+            return null;
+        }
+        $e = is_string($e) ? mb_strtolower(trim($e), 'UTF-8') : '';
+        if (!Mailer::validEmail($e)) {
+            throw new ApiException(422, 'Correo inválido');
+        }
+        return $e;
+    }
+
+    public static function adminRoute(array $cfg, Repo $main, string $method, string $route, array $b, array $server = []): array
     {
         $name = $b['name'] ?? $b['nombre'] ?? $b['person_name'] ?? null;
         if ($route === 'admin/spaces' && $method === 'GET') {
@@ -72,6 +136,8 @@ final class Spaces
                 $file = self::path($cfg, (string) $s['slug']);
                 $s['active'] = (int) $s['active'] === 1;
                 $s['bytes'] = is_file($file) ? (int) filesize($file) : 0;
+                $s['invitacion_pendiente'] = $s['token_kind'] === 'invite' && (int) $s['token_expires'] > time();
+                unset($s['token_kind'], $s['token_expires']);
                 $out[] = $s;
             }
             return [200, ['ok' => true, 'espacios' => $out]];
@@ -88,14 +154,32 @@ final class Spaces
             if ($main->spaceBySlug($slug)) {
                 throw new ApiException(409, 'Ya existe un espacio con el usuario "' . $slug . '"');
             }
-            $pw = self::password($b['password'] ?? null);
+            $email = self::emailField($b);
+            $given = isset($b['password']) && is_string($b['password']) && $b['password'] !== '';
+            if (!$given && $email === null) {
+                throw new ApiException(422, 'Escribe una contraseña o un correo para enviarle el enlace');
+            }
+            // Sin contraseña: queda una al azar (inutilizable) hasta que la persona cree la suya con el enlace
+            $pw = $given ? self::password($b['password']) : bin2hex(random_bytes(24));
             if (is_file(self::path($cfg, $slug))) {
                 throw new ApiException(409, 'Ya hay datos guardados para "' . $slug . '"; usa otro usuario');
             }
             self::connect($cfg, $slug); // crea la base vacía, ya migrada
             $s = $main->createSpace($slug, $nm, password_hash($pw, PASSWORD_DEFAULT));
-            unset($s['password_hash']);
-            return [201, ['ok' => true, 'espacio' => $s, 'texto' => 'Espacio "' . $nm . '" creado. Entra con el usuario ' . $slug . ' y la contraseña que pusiste.']];
+            if ($email !== null) {
+                $main->updateSpace((int) $s['id'], ['email' => $email]);
+                $s['email'] = $email;
+            }
+            $out = ['ok' => true, 'espacio' => ['id' => (int) $s['id'], 'slug' => $slug, 'name' => $nm, 'email' => $email]];
+            if (!$given) {
+                $l = self::issueLink($cfg, $main, $s, 'invite', $server);
+                $out += $l;
+                $out['texto'] = 'Espacio "' . $nm . '" creado (usuario ' . $slug . '). '
+                    . ($l['correo_enviado'] ? 'Le llegó un correo a ' . $email . ' para crear su contraseña.' : 'No se pudo enviar el correo: comparte tú el enlace.');
+            } else {
+                $out['texto'] = 'Espacio "' . $nm . '" creado. Entra con el usuario ' . $slug . ' y la contraseña que pusiste.';
+            }
+            return [201, $out];
         }
         if ($method === 'PUT' && preg_match('#^admin/spaces/(\d+)$#', $route, $m)) {
             $s = $main->getSpace((int) $m[1]);
@@ -116,8 +200,18 @@ final class Spaces
             if (array_key_exists('active', $b)) {
                 $f['active'] = filter_var($b['active'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
             }
+            if (array_key_exists('email', $b) || array_key_exists('correo', $b)) {
+                $f['email'] = self::emailField($b);
+            }
             $main->updateSpace((int) $s['id'], $f);
-            return [200, ['ok' => true, 'texto' => 'Espacio actualizado.']];
+            $out = ['ok' => true, 'texto' => 'Espacio actualizado.'];
+            if (!empty($b['enviar_enlace'])) {
+                $s = $main->getSpace((int) $s['id']);
+                $l = self::issueLink($cfg, $main, $s, 'reset', $server);
+                $out += $l;
+                $out['texto'] = $l['correo_enviado'] ? 'Enlace enviado a ' . $s['email'] . '.' : 'No se pudo enviar el correo: comparte tú el enlace.';
+            }
+            return [200, $out];
         }
         throw new ApiException(404, 'Ruta no encontrada');
     }

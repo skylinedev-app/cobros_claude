@@ -240,3 +240,9 @@ body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:n
 /* Panel administrativo */
 .spaceitem { align-items:flex-start; }
 .spacebtns { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+
+/* Mensaje de WhatsApp editable */
+.sheet textarea.watxt { width:100%; min-height:220px; font-size:.92rem; line-height:1.4; white-space:pre-wrap; }
+.sheet .wacheck, .wacheck { display:flex !important; flex-direction:row; align-items:center; gap:8px; margin-top:10px; font-size:.9rem; color:var(--ink); text-align:left; cursor:pointer; }
+.sheet .wacheck input, .wacheck input { width:20px !important; height:20px !important; min-height:0; margin:0 !important; padding:0; flex:none; accent-color:var(--brand); }
+#loginform .loginlink + .loginlink { margin-top:-8px; }

@@ -62,6 +62,38 @@ try {
         }
         out(200, ['ok' => true, 'espacio' => $slug === '' ? null : ['slug' => $slug, 'name' => $sp['name']]]);
     }
+    // ¿Olvidaste tu contraseña? (espacios con correo). Respuesta igual exista o no, y con límite por IP.
+    if ($route === 'recover' && $method === 'POST') {
+        if (!$auth->csrfOk($_SERVER)) {
+            throw new ApiException(403, 'Falta cabecera X-Requested-With');
+        }
+        if ($mainRepo->recentFailures($ip, 900) >= 5) {
+            throw new ApiException(429, 'Demasiados intentos; espera 15 minutos');
+        }
+        $mainRepo->recordFailure($ip);
+        $sp = Spaces::find($mainRepo, $askedSpace());
+        if ($sp && !empty($sp['email'])) {
+            Spaces::issueLink($cfg, $mainRepo, $sp, 'reset', $_SERVER);
+        }
+        out(200, ['ok' => true, 'texto' => 'Si ese espacio tiene un correo registrado, te enviamos un enlace para crear una contraseña nueva. Revisa tu bandeja (y el spam).']);
+    }
+    // Enlace del correo: ver a quién pertenece y crear la contraseña (entra de una vez)
+    if ($route === 'token' && $method === 'POST') {
+        $sp = Spaces::byToken($mainRepo, $body['token'] ?? null);
+        if (!$sp) {
+            throw new ApiException(404, 'El enlace no es válido o ya venció. Pide uno nuevo.');
+        }
+        out(200, ['ok' => true, 'nombre' => $sp['name'], 'usuario' => $sp['slug'], 'tipo' => $sp['token_kind']]);
+    }
+    if ($route === 'token/password' && $method === 'POST') {
+        if (!$auth->csrfOk($_SERVER)) {
+            throw new ApiException(403, 'Falta cabecera X-Requested-With');
+        }
+        $sp = Spaces::setPasswordWithToken($mainRepo, $body['token'] ?? null, $body['password'] ?? null);
+        Spaces::connect($cfg, (string) $sp['slug']);
+        $auth->openSession((string) $sp['slug']);
+        out(200, ['ok' => true, 'espacio' => ['slug' => $sp['slug'], 'name' => $sp['name']]]);
+    }
     // Face ID: reto y entrada (sin sesión previa), en el espacio indicado
     if (($route === 'passkey/options' && $method === 'GET') || ($route === 'passkey/login' && $method === 'POST')) {
         $slug = $askedSpace();
@@ -112,7 +144,7 @@ try {
         if ($how !== 'session' || $space !== '') {
             throw new ApiException(403, 'Solo el administrador puede hacer esto');
         }
-        [$status, $payload] = Spaces::adminRoute($cfg, $mainRepo, $method, $route, $body);
+        [$status, $payload] = Spaces::adminRoute($cfg, $mainRepo, $method, $route, $body, $_SERVER);
         out($status, $payload);
     }
 

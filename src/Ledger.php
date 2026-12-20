@@ -167,7 +167,8 @@ final class Ledger
             }
             $by[$pid]['atrasado'] = $by[$pid]['atrasado'] || $late;
             $by[$pid]['dias_atraso'] = max($by[$pid]['dias_atraso'], $days);
-            $by[$pid]['prestamos'][] = ['id' => (int) $l['id'], 'principal' => (int) $l['principal'], 'rate' => (float) $l['rate'],
+            $by[$pid]['prestamos'][] = ['id' => (int) $l['id'], 'principal' => (int) $l['principal'], 'rate' => (float) $l['rate'], 'start_date' => (string) $l['start_date'],
+                'historial' => Calculator::history($l, $payments, $asOf),
                 'saldo' => $c['total_adeudado'], 'capital' => $c['capital_pendiente'], 'intereses' => $c['interes_pendiente'],
                 'estado' => $c['estado'], 'proxima_cuota' => $c['proxima_cuota'], 'cuotas_total' => $c['cuotas_total'],
                 'due_date' => $l['due_date'], 'dias_atraso' => $days];
@@ -185,6 +186,11 @@ final class Ledger
             $r['sin_abono_mes'] = $r['abono_mes'] <= 0;
             $r['enviado'] = isset($sent[$pid]) ? ['id' => (int) $sent[$pid]['id'], 'sent_at' => $sent[$pid]['sent_at']] : null;
             $r['mensaje'] = self::message($r, $payTo);
+            $r['historial'] = self::historyText($r);
+            foreach ($r['prestamos'] as &$pp) {
+                unset($pp['historial']); // el texto ya va en 'historial'; no se repite en la respuesta
+            }
+            unset($pp);
             $out[] = $r;
         }
         usort($out, function ($a, $b) {
@@ -193,13 +199,46 @@ final class Ledger
         return $out;
     }
 
+    /**
+     * Historial para el mensaje, con el formato del cuaderno:
+     *   $1.000.000 ——— 30 mar / + $100.000 interés / − $500.000 abono 25 abr / ———— / $600.000 ——— 30 abr …
+     */
+    public static function historyText(array $r): string
+    {
+        $out = [];
+        foreach ($r['prestamos'] as $p) {
+            $h = $p['historial'] ?? null;
+            if (!$h) {
+                continue;
+            }
+            $lines = ['*Historial del préstamo del ' . self::shortDate((string) $p['start_date']) . ' de ' . substr((string) $p['start_date'], 0, 4) . '*'];
+            $n = count($h['bloques']);
+            foreach ($h['bloques'] as $i => $b) {
+                $lines[] = Api::cop((int) $b['saldo']) . ' ——— ' . self::shortDate((string) $b['fecha']);
+                if ($b['interes'] > 0) {
+                    $lines[] = '+ ' . Api::cop((int) $b['interes']) . ' interés';
+                }
+                foreach ($b['abonos'] as $a) {
+                    $lines[] = '− ' . Api::cop((int) $a['monto']) . ' abono ' . self::shortDate((string) $a['fecha']);
+                }
+                if ($i < $n - 1) {
+                    $lines[] = '——————————';
+                }
+            }
+            $lines[] = '——————————';
+            $lines[] = 'Debes hoy: ' . Api::cop((int) $h['saldo']);
+            $out[] = implode("\n", $lines);
+        }
+        return implode("\n\n", $out);
+    }
+
     /** Texto de WhatsApp: una línea por préstamo (una persona puede tener varios). */
     public static function message(array $r, array $payTo = []): string
     {
         $first = explode(' ', trim((string) $r['name']))[0];
         $lines = ['Hola ' . $first . ', te escribo para recordarte lo que tienes pendiente:'];
         foreach ($r['prestamos'] as $p) {
-            $s = '• Préstamo #' . $p['id'] . ': debes ' . Api::cop($p['saldo']);
+            $s = '• ' . (count($r['prestamos']) > 1 ? 'Préstamo del ' . self::shortDate((string) $p['start_date']) . ': debes ' : 'Debes ') . Api::cop($p['saldo']);
             if ($p['intereses'] > 0) {
                 $s .= ' (capital ' . Api::cop($p['capital']) . ' + intereses ' . Api::cop($p['intereses']) . ')';
             }

@@ -235,7 +235,7 @@ $names = array_column($rem, 'name');
 check('hay una fila por persona aunque tenga varios préstamos', $names, ['Ana López', 'Beto Ruiz']);
 check('Ana: 2 préstamos, atrasada y sin abono en el mes', [count($rem[0]['prestamos']), $rem[0]['atrasado'], $rem[0]['sin_abono_mes']], [2, true, true]);
 check('Beto abonó en marzo: no es "sin abono"', $rem[1]['sin_abono_mes'], false);
-check('el mensaje lista los dos préstamos y el total', strpos($rem[0]['mensaje'], 'Préstamo #1') !== false && strpos($rem[0]['mensaje'], 'Préstamo #2') !== false && strpos($rem[0]['mensaje'], 'Total:') !== false, true);
+check('el mensaje lista los dos préstamos y el total', substr_count($rem[0]['mensaje'], '• Préstamo del ') === 2 && strpos($rem[0]['mensaje'], '#') === false && strpos($rem[0]['mensaje'], 'Total:') !== false, true);
 check('el mensaje saluda por el primer nombre', strpos($rem[0]['mensaje'], 'Hola Ana,') === 0, true);
 check('todavía sin check de enviado', $rem[0]['enviado'], null);
 $pid = (int) $rem[0]['person_id'];
@@ -267,15 +267,15 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 6', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 6);
+check('versión del esquema = 7', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 7);
 check('la base con datos recibe la llave Bre-B', $migrated->query("SELECT pay_info FROM accounts WHERE name = 'Bre-B'")->fetchColumn(), '@recogedor (llave Bre-B, funciona desde cualquier banco)');
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v6.bak', is_file($old . '.pre-v6.bak'), true);
+check('se creó la copia previa .pre-v7.bak', is_file($old . '.pre-v7.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v6.bak');
+@unlink($old . '.pre-v7.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -285,13 +285,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v6)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 6);
+check('BD v2 sin idempotency se repara (v7)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 7);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v6.bak');
+@unlink($fix . '.pre-v7.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -508,6 +508,20 @@ $st6 = call($apiM, 'GET', 'stats', ['gran' => 'mes', 'meses' => 6])[1];
 check('mes/6: 6 meses', count($st6['serie']), 6);
 check('mes/6: suma de la serie = total', array_sum(array_column($st6['serie'], 'prestado')), $st6['total']['prestado']);
 check('parámetros raros caen en mes/6', [call($apiM, 'GET', 'stats', ['gran' => 'x', 'meses' => 9])[1]['gran'], call($apiM, 'GET', 'stats', ['gran' => 'x', 'meses' => 9])[1]['meses']], ['mes', 6]);
+
+
+echo "Historial del crédito (formato del cuaderno)\n";
+$jl = ['principal' => 1000000, 'rate' => 10, 'start_date' => '2026-03-30'];
+$jp = [['id' => 1, 'amount' => 500000, 'paid_at' => '2026-04-25'], ['id' => 2, 'amount' => 100000, 'paid_at' => '2026-06-10']];
+$jh = Calculator::history($jl, $jp, '2026-08-30');
+check('historial: saldos de cada mes como en el cuaderno', array_column($jh['bloques'], 'saldo'), [1000000, 600000, 660000, 626000, 688600]);
+check('historial: intereses de cada mes', array_column($jh['bloques'], 'interes'), [100000, 60000, 66000, 62600, 68860]);
+check('historial: los abonos caen en su mes', [count($jh['bloques'][0]['abonos']), count($jh['bloques'][2]['abonos'])], [1, 1]);
+check('historial: el saldo final cuadra con el cálculo', $jh['saldo'], Calculator::summarize($jl, $jp, '2026-08-30')['total_adeudado']);
+$jt = Ledger::historyText(['prestamos' => [['start_date' => '2026-03-30', 'historial' => $jh]]]);
+check('texto del historial con líneas', strpos($jt, "$1.000.000 ——— 30 mar\n+ $100.000 interés\n− $500.000 abono 25 abr\n——————————\n$600.000 ——— 30 abr") !== false, true);
+$z = Calculator::history(['principal' => 300000, 'rate' => 0, 'start_date' => '2026-01-10'], [['id' => 1, 'amount' => 100000, 'paid_at' => '2026-02-01']], '2026-03-01');
+check('sin interés: un bloque con sus abonos', [count($z['bloques']), $z['saldo']], [1, 200000]);
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

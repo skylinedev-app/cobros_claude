@@ -75,9 +75,11 @@
         <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña" autocapitalize="none" spellcheck="false">
         <button type="button" id="pwtoggle" class="pwtoggle" aria-label="Mostrar contraseña">Ver</button>
       </div>
+      <div id="pw2wrap" hidden><input id="pw2" type="password" autocomplete="new-password" placeholder="Repite la contraseña" aria-label="Repite la contraseña" class="logininput"></div>
       <div id="loginerr" class="loginerr" role="alert" hidden></div>
       <button type="submit" id="loginbtn" class="btn primary block">Entrar</button>
       <button type="button" id="loginpk" class="btn block" hidden>Entrar con Face ID</button>
+      <button type="button" id="forgotlink" class="loginlink">¿Olvidaste tu contraseña?</button>
       <button type="button" id="adminlink" class="loginlink">Panel administrativo</button>
     </form>
     <div class="loginfoot" id="loginver"></div>
