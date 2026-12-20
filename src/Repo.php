@@ -393,6 +393,63 @@ final class Repo
             ->execute([$cid, $status, $body, self::now()]);
     }
 
+    // ---------- Ajustes ----------
+
+    /** @return array<string,string|null> */
+    public function settings(): array
+    {
+        $out = [];
+        foreach ($this->pdo->query('SELECT key, value FROM settings') as $r) {
+            $out[$r['key']] = $r['value'];
+        }
+        return $out;
+    }
+
+    public function setSetting(string $key, ?string $value): void
+    {
+        $this->pdo->prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+            ->execute([$key, $value]);
+    }
+
+    // ---------- Espacios (base principal) ----------
+
+    public function listSpaces(): array
+    {
+        return $this->pdo->query('SELECT id, slug, name, active, created_at FROM spaces ORDER BY id')->fetchAll();
+    }
+
+    public function getSpace(int $id): ?array
+    {
+        $st = $this->pdo->prepare('SELECT * FROM spaces WHERE id = ?');
+        $st->execute([$id]);
+        $r = $st->fetch();
+        return $r ?: null;
+    }
+
+    public function spaceBySlug(string $slug): ?array
+    {
+        $st = $this->pdo->prepare('SELECT * FROM spaces WHERE slug = ?');
+        $st->execute([$slug]);
+        $r = $st->fetch();
+        return $r ?: null;
+    }
+
+    public function createSpace(string $slug, string $name, string $hash): array
+    {
+        $this->pdo->prepare('INSERT INTO spaces (slug, name, password_hash, active, created_at) VALUES (?,?,?,1,?)')
+            ->execute([$slug, $name, $hash, self::now()]);
+        return $this->getSpace((int) $this->pdo->lastInsertId());
+    }
+
+    public function updateSpace(int $id, array $f): void
+    {
+        foreach (['name', 'password_hash', 'active'] as $k) {
+            if (array_key_exists($k, $f)) {
+                $this->pdo->prepare("UPDATE spaces SET $k = ? WHERE id = ?")->execute([$f[$k], $id]);
+            }
+        }
+    }
+
     // ---------- Face ID / passkeys ----------
 
     /** @return string[] */

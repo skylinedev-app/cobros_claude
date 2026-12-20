@@ -217,3 +217,26 @@ body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:n
 
 /* Versión visible (para comprobar que la app está actualizada) */
 .vertag { position:fixed; right:10px; bottom:calc(var(--tab-h) + var(--safe-b) + 4px); z-index:15; font-size:.62rem; color:var(--muted); opacity:.75; pointer-events:none; letter-spacing:.01em; }
+
+/* Entrada: espacio y enlace al panel */
+.logininput { width:100%; height:54px; padding:0 16px; border-radius:16px; border:1px solid var(--line); background:var(--glass, var(--surface)); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); color:var(--ink); font:inherit; font-size:1.05rem; outline:none; box-sizing:border-box; }
+.logininput:focus { border-color:var(--brand); box-shadow:0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent); }
+.loginlink { background:none; border:0; color:var(--muted); font:inherit; font-size:.88rem; padding:10px; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+/* Métricas por periodo */
+.statctl { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+.statctl .seg button { padding:6px 10px; font-size:.8rem; }
+/* Autocompletar de personas */
+.ac { position:relative; }
+.ac input.locked, .sheet input.locked { background:var(--surface-2) !important; border-color:color-mix(in srgb, var(--brand) 55%, transparent) !important; color:var(--ink); font-weight:650; }
+.acx { position:absolute; right:6px; top:7px; height:36px; padding:0 12px; border:0; border-radius:10px; background:var(--brand); color:var(--brand-ink); font-weight:700; font-size:.8rem; cursor:pointer; }
+.acbox { position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:5; background:var(--surface); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); overflow:hidden; text-align:left; }
+.acitem { display:flex; align-items:center; gap:10px; width:100%; padding:9px 12px; border:0; background:none; color:var(--ink); font:inherit; cursor:pointer; text-align:left; }
+.acitem + .acitem { border-top:1px solid var(--line); }
+.acitem:hover, .acitem.on { background:var(--surface-2); }
+.acitem .avatar { width:32px; height:32px; font-size:.75rem; }
+.acitem .m { display:flex; flex-direction:column; min-width:0; }
+.acitem small { color:var(--muted); font-size:.78rem; }
+.acnew { padding:11px 12px; color:var(--muted); font-size:.88rem; }
+/* Panel administrativo */
+.spaceitem { align-items:flex-start; }
+.spacebtns { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }

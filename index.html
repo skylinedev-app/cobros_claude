@@ -70,7 +70,7 @@
       <img class="loginlogo" src="assets/icons/icon-192.png" width="84" height="84" alt="">
       <h1>Cobro</h1>
       <p class="loginsub">Tus préstamos, siempre al día</p>
-      <input type="text" name="username" value="cobro" autocomplete="username" class="srOnly" tabindex="-1" aria-hidden="true">
+      <div id="spacewrap"><input id="space" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Espacio (vacío si es el tuyo)" aria-label="Espacio" class="logininput"></div>
       <div class="pwfield">
         <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña" autocapitalize="none" spellcheck="false">
         <button type="button" id="pwtoggle" class="pwtoggle" aria-label="Mostrar contraseña">Ver</button>
@@ -78,6 +78,7 @@
       <div id="loginerr" class="loginerr" role="alert" hidden></div>
       <button type="submit" id="loginbtn" class="btn primary block">Entrar</button>
       <button type="button" id="loginpk" class="btn block" hidden>Entrar con Face ID</button>
+      <button type="button" id="adminlink" class="loginlink">Panel administrativo</button>
     </form>
     <div class="loginfoot" id="loginver"></div>
   </div>

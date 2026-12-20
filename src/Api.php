@@ -95,6 +95,11 @@ final class Api
         $method = strtoupper($method);
 
         switch ($res) {
+            case 'settings':
+                return $this->settingsRoute($method, $body);
+            case 'stats':
+                $this->only($method, ['GET']);
+                return [200, $this->stats($query)];
             case 'summary':
                 $this->only($method, ['GET']);
                 return [200, ['ok' => true, 'resumen' => $this->summary()]];
@@ -197,6 +202,10 @@ final class Api
                 }
                 $loan = $this->repo->createLoan((int) $person['id'], $data['principal'], $data['rate'], $data['start_date'], $data['due_date'], $data['notes'], $data['ref'], $data);
                 $this->ledger->syncLoanMovement($loan);
+                // Recordar la última opción de cuotas y de fuente para el próximo préstamo
+                $this->repo->setSetting('last_periodicity', $loan['periodicity'] !== null && $loan['installments'] !== null ? (string) $loan['periodicity'] : '0');
+                $this->repo->setSetting('last_installments', $loan['installments'] !== null ? (string) $loan['installments'] : '');
+                $this->repo->setSetting('last_account_id', $loan['account_id'] !== null ? (string) $loan['account_id'] : '');
                 return [$person, $created, $loan];
             });
             return [201, ['ok' => true, 'persona_creada' => $created, 'prestamo' => $this->loanView($loan, [], true), 'texto' => $this->loanSentence($person, $loan, $created)]];
@@ -741,6 +750,126 @@ final class Api
     }
 
     /** $defaultPlan: al crear (no al importar) un préstamo sin cuotas indicadas queda en 2 meses mensual. */
+    public const DEFAULT_RATE = 10.0;
+
+    /** Ajustes del espacio con sus valores por defecto. */
+    private function prefs(): array
+    {
+        $s = $this->repo->settings();
+        $per = $s['default_periodicity'] ?? 'mensual';
+        if ($per !== '0' && !in_array($per, Schedule::PERIODICITIES, true)) {
+            $per = 'mensual';
+        }
+        $n = (int) ($s['default_installments'] ?? 0);
+        if ($n < 1 || $n > Schedule::MAX_INSTALLMENTS) {
+            $n = $per === '0' ? 2 : Schedule::defaultInstallments($per);
+        }
+        $acc = isset($s['default_account_id']) && ctype_digit((string) $s['default_account_id']) ? (int) $s['default_account_id'] : null;
+        $lp = $s['last_periodicity'] ?? null;
+        $lp = ($lp === '0' || in_array($lp, Schedule::PERIODICITIES, true)) ? $lp : null;
+        $ln = isset($s['last_installments']) && ctype_digit((string) $s['last_installments']) ? (int) $s['last_installments'] : null;
+        $la = $s['last_account_id'] ?? null;
+        return [
+            'default_rate' => isset($s['default_rate']) && is_numeric($s['default_rate']) ? (float) $s['default_rate'] : self::DEFAULT_RATE,
+            'default_periodicity' => $per,
+            'default_installments' => $n,
+            'default_account_id' => $acc,
+            // null = nunca se ha creado un préstamo desde aquí; '' en cuenta = "No registrada"
+            'last_periodicity' => $lp,
+            'last_installments' => $ln,
+            'last_account_id' => $la === null ? null : (ctype_digit((string) $la) ? (int) $la : ''),
+        ];
+    }
+
+    private function settingsRoute(string $m, array $b): array
+    {
+        if ($m === 'GET') {
+            return [200, ['ok' => true, 'ajustes' => $this->prefs()]];
+        }
+        if ($m !== 'PUT') {
+            throw new ApiException(405, 'Método no permitido');
+        }
+        if (array_key_exists('default_rate', $b)) {
+            $this->repo->setSetting('default_rate', (string) $this->rate($b['default_rate']));
+        }
+        if (array_key_exists('default_periodicity', $b)) {
+            $per = is_string($b['default_periodicity']) ? mb_strtolower(trim($b['default_periodicity']), 'UTF-8') : (string) $b['default_periodicity'];
+            if ($per !== '0' && !in_array($per, Schedule::PERIODICITIES, true)) {
+                throw new ApiException(422, 'default_periodicity debe ser semanal, quincenal, mensual o 0 (sin cuotas)');
+            }
+            $this->repo->setSetting('default_periodicity', $per);
+            $this->repo->setSetting('last_periodicity', $per);
+        }
+        if (array_key_exists('default_installments', $b)) {
+            $n = $b['default_installments'];
+            if (!is_numeric($n) || (int) $n != $n || (int) $n < 1 || (int) $n > Schedule::MAX_INSTALLMENTS) {
+                throw new ApiException(422, 'default_installments debe ser un entero entre 1 y ' . Schedule::MAX_INSTALLMENTS);
+            }
+            $this->repo->setSetting('default_installments', (string) (int) $n);
+            $this->repo->setSetting('last_installments', (string) (int) $n);
+        }
+        if (array_key_exists('default_account_id', $b)) {
+            $acc = $this->accountRef($b['default_account_id']);
+            $this->repo->setSetting('default_account_id', $acc === null ? '' : (string) $acc);
+            $this->repo->setSetting('last_account_id', $acc === null ? '' : (string) $acc);
+        }
+        return [200, ['ok' => true, 'ajustes' => $this->prefs(), 'texto' => 'Valores por defecto guardados.']];
+    }
+
+    /** Prestado y cobrado por día, semana o mes en los últimos 1, 3 o 6 meses, y el periodo anterior igual de largo. */
+    private function stats(array $q): array
+    {
+        $gran = in_array($q['gran'] ?? '', ['dia', 'semana', 'mes'], true) ? $q['gran'] : 'mes';
+        $meses = in_array((int) ($q['meses'] ?? 6), [1, 3, 6], true) ? (int) $q['meses'] : 6;
+        $to = date('Y-m-d');
+        if ($gran === 'mes') {
+            $from = date('Y-m-01', strtotime('first day of -' . ($meses - 1) . ' month'));
+        } else {
+            $from = date('Y-m-d', strtotime('-' . $meses . ' month +1 day'));
+            if ($gran === 'semana') {
+                $from = date('Y-m-d', strtotime('monday this week', strtotime($from)));
+            }
+        }
+        $len = (int) round((strtotime($to) - strtotime($from)) / 86400) + 1;
+        $prevTo = date('Y-m-d', strtotime($from . ' -1 day'));
+        $prevFrom = date('Y-m-d', strtotime($prevTo . ' -' . ($len - 1) . ' day'));
+        $key = function (string $d) use ($gran): string {
+            if ($gran === 'dia') {
+                return $d;
+            }
+            if ($gran === 'semana') {
+                return date('Y-m-d', strtotime('monday this week', strtotime($d)));
+            }
+            return substr($d, 0, 7);
+        };
+        $serie = [];
+        for ($t = strtotime($from); $t <= strtotime($to); $t = strtotime('+1 day', $t)) {
+            $serie[$key(date('Y-m-d', $t))] = ['prestado' => 0, 'cobrado' => 0];
+        }
+        $tot = ['prestado' => 0, 'cobrado' => 0];
+        $prev = ['prestado' => 0, 'cobrado' => 0];
+        $add = function (string $d, string $field, int $v) use (&$serie, &$tot, &$prev, $key, $from, $to, $prevFrom, $prevTo) {
+            if ($d >= $from && $d <= $to) {
+                $serie[$key($d)][$field] += $v;
+                $tot[$field] += $v;
+            } elseif ($d >= $prevFrom && $d <= $prevTo) {
+                $prev[$field] += $v;
+            }
+        };
+        $pay = $this->repo->paymentsByLoan();
+        foreach ($this->repo->listLoans() as $l) {
+            $add(substr((string) $l['start_date'], 0, 10), 'prestado', (int) $l['principal']);
+            foreach ($pay[(int) $l['id']] ?? [] as $p) {
+                $add(substr((string) $p['paid_at'], 0, 10), 'cobrado', (int) $p['amount']);
+            }
+        }
+        $out = [];
+        foreach ($serie as $k => $v) {
+            $out[] = ['k' => $k, 'prestado' => $v['prestado'], 'cobrado' => $v['cobrado']];
+        }
+        return ['ok' => true, 'gran' => $gran, 'meses' => $meses, 'desde' => $from, 'hasta' => $to, 'serie' => $out, 'total' => $tot, 'previo' => $prev];
+    }
+
     private function validateLoan(array $b, bool $full, bool $defaultPlan = false): array
     {
         $o = [];
@@ -748,7 +877,8 @@ final class Api
             $o['principal'] = $this->money($b['principal'] ?? null, 'principal');
         }
         if ($full || array_key_exists('rate', $b)) {
-            $o['rate'] = $this->rate($b['rate'] ?? 0);
+            // Préstamo nuevo sin interés indicado: el interés por defecto del espacio (10% si no se configuró)
+            $o['rate'] = ($full && $defaultPlan && !array_key_exists('rate', $b)) ? $this->prefs()['default_rate'] : $this->rate($b['rate'] ?? 0);
         }
         if (!$full && array_key_exists('start_date', $b) && ($b['start_date'] === null || $b['start_date'] === '')) {
             throw new ApiException(422, 'start_date no puede quedar vacía');
@@ -791,8 +921,11 @@ final class Api
         } elseif ($hasP) {
             $o['installments'] = Schedule::defaultInstallments($o['periodicity']);
         } elseif ($full && $defaultPlan) {
-            $o['installments'] = 2;
-            $o['periodicity'] = 'mensual';
+            $pf = $this->prefs();
+            if ($pf['default_periodicity'] !== '0') {
+                $o['installments'] = $pf['default_installments'];
+                $o['periodicity'] = $pf['default_periodicity'];
+            }
         }
         if (array_key_exists('account_id', $b)) {
             $o['account_id'] = $this->accountRef($b['account_id']);

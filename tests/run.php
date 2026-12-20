@@ -267,15 +267,15 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 5', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 5);
+check('versión del esquema = 6', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 6);
 check('la base con datos recibe la llave Bre-B', $migrated->query("SELECT pay_info FROM accounts WHERE name = 'Bre-B'")->fetchColumn(), '@recogedor (llave Bre-B, funciona desde cualquier banco)');
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v5.bak', is_file($old . '.pre-v5.bak'), true);
+check('se creó la copia previa .pre-v6.bak', is_file($old . '.pre-v6.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v5.bak');
+@unlink($old . '.pre-v6.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -285,13 +285,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v5)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 5);
+check('BD v2 sin idempotency se repara (v6)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 6);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v5.bak');
+@unlink($fix . '.pre-v6.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -467,6 +467,47 @@ check('el mensaje la anuncia como transferencia', strpos($msg, 'Puedes pagarme p
 check('la llave va antes del cierre', strpos($msg, '@recogedor') < strpos($msg, '¿Cuándo puedes abonar?'), true);
 call($apiP, 'PUT', 'accounts/' . $cta[1]['cuenta']['id'], [], ['pay_info' => '']);
 check('quitar los datos de cobro los saca del mensaje', strpos(call($apiP, 'GET', 'reminders')[1]['recordatorios'][0]['mensaje'], 'recogedor') === false, true);
+
+
+echo "Ajustes: interés por defecto y última opción\n";
+[$apiS, $repoS] = newApi();
+$aj = call($apiS, 'GET', 'settings')[1]['ajustes'];
+check('interés por defecto 10%', $aj['default_rate'], 10.0);
+check('plan por defecto 2 mensuales', [$aj['default_periodicity'], $aj['default_installments']], ['mensual', 2]);
+check('sin préstamos no hay última opción', $aj['last_periodicity'], null);
+$l1 = call($apiS, 'POST', 'loans', [], ['persona' => 'Pepe', 'monto' => 100000]);
+check('préstamo sin interés indicado toma el 10%', (float) $l1[1]['prestamo']['rate'], 10.0);
+$l0 = call($apiS, 'POST', 'loans', [], ['persona' => 'Pepe', 'monto' => 100000, 'interes' => 0]);
+check('interés 0 explícito se respeta', (float) $l0[1]['prestamo']['rate'], 0.0);
+call($apiS, 'POST', 'loans', [], ['persona' => 'Pepe', 'monto' => 100000, 'cuotas' => 6, 'periodicidad' => 'quincenal', 'cuenta' => 1]);
+$aj = call($apiS, 'GET', 'settings')[1]['ajustes'];
+check('recuerda la última cuota y fuente', [$aj['last_periodicity'], $aj['last_installments'], $aj['last_account_id']], ['quincenal', 6, 1]);
+call($apiS, 'POST', 'loans', [], ['persona' => 'Pepe', 'monto' => 100000, 'cuotas' => 0]);
+$aj = call($apiS, 'GET', 'settings')[1]['ajustes'];
+check('recuerda "sin cuotas" y sin fuente', [$aj['last_periodicity'], $aj['last_installments'], $aj['last_account_id']], ['0', null, '']);
+$put = call($apiS, 'PUT', 'settings', [], ['default_rate' => '8', 'default_periodicity' => 'semanal', 'default_installments' => 4, 'default_account_id' => 1]);
+check('guardar valores por defecto', [$put[0], $put[1]['ajustes']['default_rate'], $put[1]['ajustes']['last_periodicity']], [200, 8.0, 'semanal']);
+$l2 = call($apiS, 'POST', 'loans', [], ['persona' => 'Pepe', 'monto' => 100000]);
+check('el préstamo nuevo usa los valores configurados', [(float) $l2[1]['prestamo']['rate'], $l2[1]['prestamo']['periodicity'], (int) $l2[1]['prestamo']['installments']], [8.0, 'semanal', 4]);
+check('periodicidad inválida da 422', call($apiS, 'PUT', 'settings', [], ['default_periodicity' => 'anual'])[0], 422);
+check('cuotas fuera de rango dan 422', call($apiS, 'PUT', 'settings', [], ['default_installments' => 99])[0], 422);
+
+echo "Métricas por periodo\n";
+[$apiM] = newApi();
+call($apiM, 'POST', 'loans', [], ['persona' => 'Ana', 'monto' => 300000, 'fecha' => date('Y-m-d', strtotime('-10 day'))]);
+call($apiM, 'POST', 'loans', [], ['persona' => 'Bea', 'monto' => 200000, 'fecha' => date('Y-m-d', strtotime('-75 day'))]);
+call($apiM, 'POST', 'payments', [], ['loan_id' => 1, 'abono' => 50000, 'fecha' => date('Y-m-d')]);
+$st1 = call($apiM, 'GET', 'stats', ['gran' => 'dia', 'meses' => 1])[1];
+check('día/1 mes: ~30 puntos', count($st1['serie']) >= 28 && count($st1['serie']) <= 32, true);
+check('día/1 mes: totales del periodo', $st1['total'], ['prestado' => 300000, 'cobrado' => 50000]);
+check('día/1 mes: el préstamo de hace 75 días no entra en el anterior (30 días)', $st1['previo']['prestado'], 0);
+$st3 = call($apiM, 'GET', 'stats', ['gran' => 'semana', 'meses' => 3])[1];
+check('semana/3 meses: incluye ambos préstamos', $st3['total']['prestado'], 500000);
+check('semana: las claves son lunes', date('N', strtotime($st3['serie'][0]['k'])), '1');
+$st6 = call($apiM, 'GET', 'stats', ['gran' => 'mes', 'meses' => 6])[1];
+check('mes/6: 6 meses', count($st6['serie']), 6);
+check('mes/6: suma de la serie = total', array_sum(array_column($st6['serie'], 'prestado')), $st6['total']['prestado']);
+check('parámetros raros caen en mes/6', [call($apiM, 'GET', 'stats', ['gran' => 'x', 'meses' => 9])[1]['gran'], call($apiM, 'GET', 'stats', ['gran' => 'x', 'meses' => 9])[1]['meses']], ['mes', 6]);
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

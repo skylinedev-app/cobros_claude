@@ -18,9 +18,11 @@ function out(int $status, array $payload): void
 
 try {
     $cfg = cobro_config();
-    $pdo = Db::connect(COBRO_ROOT . '/' . ($cfg['db_path'] ?? 'storage/prestamos.sqlite'));
-    $repo = new Repo($pdo);
-    $auth = new Auth($cfg, $repo);
+    // La base principal guarda el registro de espacios y el control de intentos de entrada
+    $main = Db::connect(Spaces::mainPath($cfg));
+    $mainRepo = new Repo($main);
+    $auth = new Auth($cfg, $mainRepo);
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '0');
 
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
     $route = is_string($_GET['r'] ?? null) ? $_GET['r'] : '';
@@ -34,8 +36,16 @@ try {
             }
         }
     }
+    // Espacio pedido antes de entrar (login y Face ID): '' = principal
+    $askedSpace = function () use ($body): string {
+        $v = $body['espacio'] ?? ($_GET['espacio'] ?? '');
+        return is_string($v) ? Spaces::slug($v) : '';
+    };
+    $spaceRepo = function (string $slug) use ($cfg, $mainRepo): Repo {
+        return $slug === '' ? $mainRepo : new Repo(Spaces::connect($cfg, $slug));
+    };
 
-    // Rutas sin autenticación previa
+    // ---------- Rutas sin autenticación previa ----------
     if ($route === 'login' && $method === 'POST') {
         if (!$auth->csrfOk($_SERVER)) {
             throw new ApiException(403, 'Falta cabecera X-Requested-With');
@@ -44,33 +54,68 @@ try {
         if (!is_string($pw)) {
             throw new ApiException(422, 'Contraseña inválida');
         }
-        $auth->login($pw, (string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
-        out(200, ['ok' => true]);
+        $slug = $askedSpace();
+        $sp = $slug === '' ? null : Spaces::find($mainRepo, $slug);
+        $auth->login($pw, $ip, $slug, $slug === '' ? null : ($sp['password_hash'] ?? null));
+        if ($slug !== '') {
+            Spaces::connect($cfg, $slug); // asegura la base del espacio (y su migración)
+        }
+        out(200, ['ok' => true, 'espacio' => $slug === '' ? null : ['slug' => $slug, 'name' => $sp['name']]]);
     }
-    // Face ID: reto y entrada (sin sesión previa)
-    if ($route === 'passkey/options' && $method === 'GET') {
-        out(200, (new Passkey($cfg, $repo))->loginOptions($_SERVER));
-    }
-    if ($route === 'passkey/login' && $method === 'POST') {
+    // Face ID: reto y entrada (sin sesión previa), en el espacio indicado
+    if (($route === 'passkey/options' && $method === 'GET') || ($route === 'passkey/login' && $method === 'POST')) {
+        $slug = $askedSpace();
+        if ($slug !== '' && !Spaces::find($mainRepo, $slug)) {
+            throw new ApiException(401, 'Face ID no reconocido en el servidor; entra con la contraseña');
+        }
+        $pk = new Passkey($cfg, $spaceRepo($slug));
+        if ($route === 'passkey/options') {
+            out(200, $pk->loginOptions($_SERVER));
+        }
         if (!$auth->csrfOk($_SERVER)) {
             throw new ApiException(403, 'Falta cabecera X-Requested-With');
         }
-        (new Passkey($cfg, $repo))->verifyLogin($body, $_SERVER, (string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
-        $repo->clearFailures((string) ($_SERVER['REMOTE_ADDR'] ?? '0'));
-        $auth->openSession();
+        $pk->verifyLogin($body, $_SERVER, $ip);
+        $mainRepo->clearFailures($ip);
+        $auth->openSession($slug);
         out(200, ['ok' => true]);
-    }
-    if ($route === 'me') {
-        out(200, ['ok' => true, 'autenticado' => $auth->method($_SERVER) !== null, 'build' => Build::id(), 'version' => Build::VERSION]);
     }
 
     $how = $auth->method($_SERVER);
+    $space = $how === 'session' ? $auth->space() : '';
+    $spaceInfo = null;
+    if ($how !== null && $space !== '') {
+        $spaceInfo = Spaces::find($mainRepo, $space);
+        if (!$spaceInfo) { // espacio desactivado mientras había sesión abierta
+            $auth->logout();
+            $how = null;
+        }
+    }
+    if ($route === 'me') {
+        out(200, [
+            'ok' => true, 'autenticado' => $how !== null, 'build' => Build::id(), 'version' => Build::VERSION,
+            'espacio' => $how === null ? null : ($space === '' ? ['slug' => '', 'name' => 'Principal'] : ['slug' => $space, 'name' => $spaceInfo['name']]),
+            'admin' => $how !== null && $space === '',
+        ]);
+    }
     if ($how === null) {
         throw new ApiException(401, 'No autenticado');
     }
     if ($how === 'session' && $method !== 'GET' && !$auth->csrfOk($_SERVER)) {
         throw new ApiException(403, 'Falta cabecera X-Requested-With');
     }
+    $pdo = $space === '' ? $main : Spaces::connect($cfg, $space);
+    $repo = $space === '' ? $mainRepo : new Repo($pdo);
+
+    // Panel administrativo: solo el dueño (espacio principal) desde la app web
+    if (strpos($route, 'admin/') === 0) {
+        if ($how !== 'session' || $space !== '') {
+            throw new ApiException(403, 'Solo el administrador puede hacer esto');
+        }
+        [$status, $payload] = Spaces::adminRoute($cfg, $mainRepo, $method, $route, $body);
+        out($status, $payload);
+    }
+
     // Gestión de Face ID (solo con sesión web)
     if ($route === 'passkey/register-options' || $route === 'passkey/register' || $route === 'passkeys' || strpos($route, 'passkeys/') === 0) {
         if ($how !== 'session') {
@@ -104,7 +149,10 @@ try {
         out(200, ['ok' => true]);
     }
 
-    $runner = function () use ($cfg, $pdo) {
+    $runner = function () use ($cfg, $pdo, $space) {
+        if ($space !== '') {
+            $cfg['backup'] = array_merge($cfg['backup'] ?? [], ['prefix' => 'espacio-' . $space]);
+        }
         return (new Backup($cfg, $pdo))->run();
     };
     [$status, $payload] = (new Api($repo, $runner))->handle($method, $route, $_GET, $body);

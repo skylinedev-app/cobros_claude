@@ -21,13 +21,20 @@ final class Backup
         $this->pdo = $pdo;
     }
 
+    /** Prefijo del archivo: "prestamos" (principal) o "espacio-<usuario>" (cada espacio se rota por separado). */
+    private function prefix(): string
+    {
+        $p = (string) ($this->cfg['prefix'] ?? 'prestamos');
+        return preg_match('/^[a-z0-9-]{1,40}$/', $p) ? $p : 'prestamos';
+    }
+
     public function run(): array
     {
         $dir = $this->dir();
         if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
             throw new RuntimeException('No se pudo crear el directorio de backups');
         }
-        $base = 'prestamos-' . date('Ymd-His') . '-' . bin2hex(random_bytes(3));
+        $base = $this->prefix() . '-' . date('Ymd-His') . '-' . bin2hex(random_bytes(3));
         $raw = $dir . '/' . $base . '.sqlite';
         try {
             $this->snapshot($raw);
@@ -192,7 +199,7 @@ final class Backup
     private function prune(string $dir): int
     {
         $keep = max(1, (int) ($this->cfg['keep_local'] ?? 14));
-        $files = glob($dir . '/prestamos-*.sqlite.gz*') ?: [];
+        $files = glob($dir . '/' . $this->prefix() . '-2*.sqlite.gz*') ?: [];
         rsort($files); // nombre con fecha → el más nuevo primero
         $n = 0;
         foreach (array_slice($files, $keep) as $f) {

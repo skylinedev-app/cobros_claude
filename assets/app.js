@@ -63,12 +63,26 @@
   }
 
   // ---------- Almacenamiento local, estado de red y cola de cambios ----------
-  var NS = 'cobro.v1.';
+  // Cada espacio guarda su caché y su cola por separado (el principal conserva el prefijo de siempre)
+  var SPACE_KEY = 'cobro.space';
+  function nsFor(sp) { return sp ? 'cobro.v1.s-' + sp + '.' : 'cobro.v1.'; }
+  var curSpace = (function () { try { return localStorage.getItem(SPACE_KEY) || ''; } catch (e) { return ''; } })();
+  var NS = nsFor(curSpace);
   var Store = {
     get: function (k) { try { var s = localStorage.getItem(NS + k); return s ? JSON.parse(s) : null; } catch (e) { return null; } },
     set: function (k, val) { try { localStorage.setItem(NS + k, JSON.stringify(val)); return true; } catch (e) { return false; } },
-    clear: function () { try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf(NS) === 0) { localStorage.removeItem(k); } }); } catch (e) { /* sin almacenamiento */ } }
+    clear: function () { try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf(NS) === 0 && (curSpace || k.indexOf('cobro.v1.s-') !== 0)) { localStorage.removeItem(k); } }); } catch (e) { /* sin almacenamiento */ } }
   };
+  // Cambia de espacio: otra caché, otra cola, datos recargados
+  function setSpace(sp, name, admin) {
+    sp = sp || '';
+    if (sp !== curSpace) {
+      curSpace = sp; NS = nsFor(sp); S.loaded = false; cacheAt = 0;
+      try { if (sp) { localStorage.setItem(SPACE_KEY, sp); } else { localStorage.removeItem(SPACE_KEY); } } catch (e) { /* sin almacenamiento */ }
+    }
+    if (name !== undefined) { S.spaceName = sp ? name : ''; }
+    if (admin !== undefined) { S.isAdmin = !!admin; }
+  }
   var net = 'ok';          // ok | offline (sin internet) | server (el servidor no responde)
   var syncing = false;
   var cacheAt = 0;         // cuándo se guardaron los datos que se están mostrando
@@ -290,19 +304,37 @@
     Swal.close();
     $('#loginerr').prop('hidden', true);
     $('#loginpk').prop('hidden', !pkReady());
+    $('#space').val(curSpace);
+    adminMode(false);
     $('#login').prop('hidden', false);
     setTimeout(function () { $('#pw').trigger('focus'); }, 120);
   }
+  // "Panel administrativo" desde la entrada: solo con la contraseña del dueño (espacio principal)
+  var wantAdmin = false;
+  function adminMode(on) {
+    wantAdmin = on;
+    $('#spacewrap').prop('hidden', on);
+    $('#adminlink').text(on ? 'Volver a entrar a un espacio' : 'Panel administrativo');
+    $('#loginbtn').text(on ? 'Entrar al panel' : 'Entrar');
+    $('.loginsub').text(on ? 'Administración de espacios' : 'Tus préstamos, siempre al día');
+  }
+  $('#adminlink').on('click', function () { adminMode(!wantAdmin); $('#pw').trigger('focus'); });
   $('#loginform').on('submit', function (e) {
     e.preventDefault();
     var pw = $('#pw').val();
     if (!pw) { loginErr('Escribe tu contraseña'); return; }
     var $b = $('#loginbtn').addClass('loginbtn-load').text('Entrando…');
     $('#loginerr').prop('hidden', true);
-    api('POST', 'login', { password: pw }).done(loginDone).fail(function (xhr) {
+    var sp = wantAdmin ? '' : $.trim($('#space').val());
+    var goAdmin = wantAdmin;
+    api('POST', 'login', { password: pw, espacio: sp }).done(function (r) {
+      setSpace(r.espacio ? r.espacio.slug : '', r.espacio ? r.espacio.name : '', !r.espacio);
+      if (goAdmin) { history.replaceState(null, '', location.pathname + location.search + '#/admin'); }
+      loginDone();
+    }).fail(function (xhr) {
       loginErr(errText(xhr));
       $('#pw').trigger('select');
-    }).always(function () { $b.removeClass('loginbtn-load').text('Entrar'); });
+    }).always(function () { $b.removeClass('loginbtn-load').text(wantAdmin ? 'Entrar al panel' : 'Entrar'); });
   });
   $('#pwtoggle').on('click', function () {
     var show = $('#pw').attr('type') === 'password';
@@ -317,7 +349,12 @@
   // El identificador de la credencial se guarda fuera del prefijo de caché: es público y sobrevive al cierre de sesión.
   var PK_KEY = 'cobro.pk';
   function pkId() { try { return localStorage.getItem(PK_KEY) || ''; } catch (e) { return ''; } }
-  function pkSet(id) { try { if (id) { localStorage.setItem(PK_KEY, id); } else { localStorage.removeItem(PK_KEY); } } catch (e) { /* sin almacenamiento */ } }
+  function pkSet(id) {
+    try {
+      if (id) { localStorage.setItem(PK_KEY, id); localStorage.setItem(PK_KEY + 'space', curSpace); } else { localStorage.removeItem(PK_KEY); localStorage.removeItem(PK_KEY + 'space'); }
+    } catch (e) { /* sin almacenamiento */ }
+  }
+  function pkSpace() { try { return localStorage.getItem(PK_KEY + 'space') || ''; } catch (e) { return ''; } }
   function pkSupported() { return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext); }
   function pkReady() { return pkSupported() && !!pkId(); }
   function b64uEnc(buf) { var b = new Uint8Array(buf), s = '', i; for (i = 0; i < b.length; i++) { s += String.fromCharCode(b[i]); } return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -353,15 +390,16 @@
       return navigator.credentials.get({ publicKey: pub });
     }
     function localOnly() {
-      ask(crypto.getRandomValues(new Uint8Array(32)).buffer).then(function () { d.resolve({ local: true }); }, function (e) { d.reject(pkErr(e)); });
+      ask(crypto.getRandomValues(new Uint8Array(32)).buffer).then(function () { setSpace(sp); d.resolve({ local: true }); }, function (e) { d.reject(pkErr(e)); });
     }
     if (!id || !pkSupported()) { return d.reject('Face ID no disponible').promise(); }
-    api('GET', 'passkey/options').done(function (o) {
+    var sp = pkSpace();
+    api('GET', 'passkey/options&espacio=' + encodeURIComponent(sp)).done(function (o) {
       if (!o.allow || o.allow.indexOf(id) === -1) { pkSet(''); d.reject('Face ID ya no está activo en el servidor; entra con la contraseña'); return; }
       ask(b64uDec(o.challenge), o.rpId).then(function (a) {
-        api('POST', 'passkey/login', { id: b64uEnc(a.rawId), clientDataJSON: b64uEnc(a.response.clientDataJSON), authenticatorData: b64uEnc(a.response.authenticatorData), signature: b64uEnc(a.response.signature) })
-          .done(function () { d.resolve({ local: false }); })
-          .fail(function (xhr) { if (isNetFail(xhr)) { d.resolve({ local: true }); } else { d.reject(errText(xhr)); } });
+        api('POST', 'passkey/login', { espacio: sp, id: b64uEnc(a.rawId), clientDataJSON: b64uEnc(a.response.clientDataJSON), authenticatorData: b64uEnc(a.response.authenticatorData), signature: b64uEnc(a.response.signature) })
+          .done(function () { setSpace(sp); d.resolve({ local: false }); })
+          .fail(function (xhr) { if (isNetFail(xhr)) { setSpace(sp); d.resolve({ local: true }); } else { d.reject(errText(xhr)); } });
       }, function (e) { d.reject(pkErr(e)); });
     }).fail(function (xhr) { if (isNetFail(xhr)) { localOnly(); } else { d.reject(errText(xhr)); } });
     return d.promise();
@@ -381,11 +419,22 @@
   }
 
   // ---------- Datos ----------
+  var PREFS0 = { default_rate: 10, default_periodicity: 'mensual', default_installments: 2, default_account_id: null, last_periodicity: null, last_installments: null, last_account_id: null };
+  function optional(p) { var d = $.Deferred(); p.done(function (x) { d.resolve(x); }).fail(function () { d.resolve(null); }); return d.promise(); }
   function load() {
-    return $.when(api('GET', 'summary'), api('GET', 'persons'), api('GET', 'loans'), api('GET', 'reminders'), api('GET', 'accounts')).done(function (a, b, c, d, e) {
+    return $.when(api('GET', 'summary'), api('GET', 'persons'), api('GET', 'loans'), api('GET', 'reminders'), api('GET', 'accounts'), optional(api('GET', 'settings'))).done(function (a, b, c, d, e, f) {
       S.summary = a[0].resumen; S.persons = b[0].personas; S.loans = c[0].prestamos; S.rem = d[0].recordatorios; S.accounts = e[0].cuentas; S.loaded = true;
+      S.prefs = $.extend({}, PREFS0, f && f.ajustes ? f.ajustes : {});
       applyOutbox();
     });
+  }
+  // Valores para un préstamo nuevo: la última opción usada; si nunca se usó, la configurada
+  function loanDefaults() {
+    var p = S.prefs || PREFS0;
+    var per = p.last_periodicity != null ? p.last_periodicity : p.default_periodicity;
+    var n = p.last_installments != null ? p.last_installments : p.default_installments;
+    var acc = p.last_account_id != null ? p.last_account_id : p.default_account_id;
+    return { rate: p.default_rate, per: per || 'mensual', n: per === '0' ? '' : (n || DEF_N[per] || 2), acc: acc == null ? '' : acc };
   }
   function reload() { return load().done(route).fail(fail); }
   function openLoans() { return S.loans.filter(function (l) { return l.calculo.estado !== 'pagado'; }); }
@@ -417,6 +466,7 @@
     else if (name === 'yo') { yo(); }
     else if (name === 'persona') { personView(parseInt(parts[1], 10)); }
     else if (name === 'mas') { more(); }
+    else if (name === 'admin') { adminView(); }
     else { home(); }
     if (S.openNew) { S.openNew = false; setTimeout(function () { newLoan(''); }, 250); }
   }
@@ -437,7 +487,8 @@
     return d;
   }
   function areaChart(m) {
-    var W = 320, H = 132, pl = 8, pr = 8, pt = 12, pb = 22, n = m.length, i, max = 1;
+    if (m.length === 1) { m = [$.extend({}, m[0], { label: '' }), m[0]]; }
+    var W = 320, H = 132, pl = 8, pr = 8, pt = 12, pb = 22, n = m.length, i, max = 1, step = Math.max(1, Math.ceil(n / 7));
     m.forEach(function (x) { max = Math.max(max, x.cobrado, x.prestado); });
     function X(k) { return pl + k * (W - pl - pr) / (n - 1); }
     function Y(v) { return pt + (1 - v / max) * (H - pt - pb); }
@@ -449,10 +500,38 @@
     s += '</g><path class="area" d="' + area + '" fill="url(#gA)"/><path class="ln b" d="' + smooth(pp) + '"/><path class="ln a" style="--len:1000" d="' + line + '"/>';
     s += '<circle class="dot" cx="' + pc[n - 1][0].toFixed(1) + '" cy="' + pc[n - 1][1].toFixed(1) + '" r="4.5"/>';
     m.forEach(function (x, k) {
-      var a = x.mes.split('-'), lbl = new Date(+a[0], a[1] - 1, 1).toLocaleDateString('es-CO', { month: 'short' }).replace('.', '');
-      s += '<text class="mon" x="' + X(k).toFixed(1) + '" y="' + (H - 5) + '">' + esc(lbl) + '</text>';
+      if (k % step !== 0 && k !== n - 1) { return; }
+      if (k !== n - 1 && n - 1 - k <= step / 2) { return; } // no pisar la última etiqueta
+      s += '<text class="mon" x="' + X(k).toFixed(1) + '" y="' + (H - 5) + '">' + esc(x.label) + '</text>';
     });
     return s + '</svg>';
+  }
+  // Métricas por periodo: Día · Semana · Mes y últimos 1 · 3 · 6 meses (se recuerda la elección)
+  function statPref(k, def, ok) { try { var v = localStorage.getItem('cobro.' + k); return ok.indexOf(v) !== -1 ? v : def; } catch (e) { return def; } }
+  S.gran = statPref('gran', 'mes', ['dia', 'semana', 'mes']);
+  S.meses = statPref('meses', '6', ['1', '3', '6']);
+  function statsShell() {
+    function seg(act, v, l, cur) { return '<button data-act="' + act + '" data-val="' + v + '" class="' + (cur === v ? 'on' : '') + '">' + l + '</button>'; }
+    return '<div class="sec"><h2>Movimiento</h2></div><div class="card chart"><div class="statctl"><div class="seg">' +
+      seg('gran', 'dia', 'Día', S.gran) + seg('gran', 'semana', 'Semana', S.gran) + seg('gran', 'mes', 'Mes', S.gran) + '</div><div class="seg">' +
+      seg('rango', '1', '1M', S.meses) + seg('rango', '3', '3M', S.meses) + seg('rango', '6', '6M', S.meses) + '</div></div><div id="statbody"><div class="sk" style="height:170px;margin-top:10px"></div></div></div>';
+  }
+  function statLabel(k) {
+    var a = k.split('-');
+    if (S.gran === 'mes') { return new Date(+a[0], a[1] - 1, 1).toLocaleDateString('es-CO', { month: 'short' }).replace('.', ''); }
+    if (S.gran === 'semana') { return +a[2] + ' ' + new Date(+a[0], a[1] - 1, 1).toLocaleDateString('es-CO', { month: 'short' }).replace('.', ''); }
+    return String(+a[2]);
+  }
+  function loadStats() {
+    var gran = S.gran, meses = S.meses;
+    api('GET', 'stats&gran=' + gran + '&meses=' + meses).done(function (d) {
+      if (gran !== S.gran || meses !== S.meses || !$('#statbody').length) { return; }
+      var pts = d.serie.map(function (x) { return { label: statLabel(x.k), cobrado: x.cobrado, prestado: x.prestado }; });
+      var per = meses === '1' ? 'último mes' : 'últimos ' + meses + ' meses';
+      $('#statbody').html('<div class="head"><div><b class="num">' + money(d.total.cobrado) + '</b>' + delta(d.total.cobrado, d.previo.cobrado) + '<small>cobrado · ' + per + '</small></div>' +
+        '<div style="text-align:right"><b class="num" style="font-size:1rem">' + money(d.total.prestado) + '</b>' + delta(d.total.prestado, d.previo.prestado) + '<small>prestado</small></div></div>' +
+        areaChart(pts) + '<div class="legend" style="justify-content:center;margin-top:4px"><span><i style="background:var(--brand)"></i>Cobrado</span><span><i style="background:var(--amber)"></i>Prestado</span><span style="color:var(--muted)">vs. periodo anterior</span></div>');
+    }).fail(function () { $('#statbody').html('<p class="hint" style="text-align:center">Sin datos guardados para este periodo.</p>'); });
   }
   function chipIcon(icon, cls) { return '<span class="kpi chip ' + cls + '" style="width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--surface-2);flex:none">' + ic(icon, 'sm') + '</span>'; }
 
@@ -463,7 +542,7 @@
     var pm = r.por_mes || [], cur = pm.length ? pm[pm.length - 1] : { cobrado: 0, prestado: 0 }, prev = pm.length > 1 ? pm[pm.length - 2] : { cobrado: 0, prestado: 0 };
     var date = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' });
     date = date.charAt(0).toUpperCase() + date.slice(1);
-    var h = appbar('Resumen', date, '<button class="iconbtn" data-act="refresh" aria-label="Actualizar">' + ic('refresh') + '</button><a class="iconbtn" href="#/mas" aria-label="Más">' + ic('grid') + '</a>');
+    var h = appbar('Resumen', (S.spaceName ? S.spaceName + ' · ' : '') + date, (S.isAdmin ? '<a class="iconbtn" href="#/admin" aria-label="Panel administrativo">' + ic('users') + '</a>' : '') + '<button class="iconbtn" data-act="refresh" aria-label="Actualizar">' + ic('refresh') + '</button><a class="iconbtn" href="#/mas" aria-label="Más">' + ic('grid') + '</a>');
 
     if (!S.persons.length) {
       $view.html(h + '<div class="card empty">' + ic('coins') + '<p><b>Aún no hay préstamos</b><br>Registra el primero y aquí verás tu tablero.</p><button class="btn primary" data-act="newloan" data-name="">Crear préstamo</button></div>');
@@ -483,10 +562,7 @@
       kpi('wallet', 'amb', money(cur.prestado), 'Prestado/mes', delta(cur.prestado, prev.prestado)) + kpi('users', 'brand', r.personas, 'Personas') + '</div>';
     h += '<div class="quick"><button class="btn primary" data-act="newloan" data-name="">' + ic('plus', 'sm') + ' Préstamo</button><button class="btn" data-act="quickpay">' + ic('coins', 'sm') + ' Abono</button></div>';
 
-    if (pm.length > 1 && pm.some(function (x) { return x.cobrado || x.prestado; })) {
-      h += '<div class="sec"><h2>Flujo de los últimos 6 meses</h2></div><div class="card chart"><div class="head"><div><b class="num">' + money(cur.cobrado) + '</b>' + delta(cur.cobrado, prev.cobrado) + '<small>cobrado este mes</small></div>' +
-        '<div class="legend"><span><i style="background:var(--brand)"></i>Cobrado</span><span><i style="background:var(--amber)"></i>Prestado</span></div></div>' + areaChart(pm) + '</div>';
-    }
+    h += statsShell();
 
     var due = openLoans().map(function (l) { return { l: l, d: nextDue(l) }; }).filter(function (x) { return x.d; }).sort(function (a, b) { return a.d.date < b.d.date ? -1 : 1; }).slice(0, 5);
     if (due.length) {
@@ -504,6 +580,7 @@
       h += '</div>';
     }
     $view.html(h);
+    loadStats();
     countUp($('#heroAmt'), r.total_por_cobrar);
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
@@ -693,6 +770,7 @@
       h += '<section class="hero"><div class="lbl">Patrimonio neto</div><div class="big num" id="heroAmt">' + money(0) + '</div><div class="row"><div class="pills"><span class="pill">Disponible <b class="num">' + money(y.disponible) + '</b></span><span class="pill">Por cobrar <b class="num">' + money(y.por_cobrar) + '</b></span>' + (y.deuda_tarjetas ? '<span class="pill">Deuda TC <b class="num">' + money(y.deuda_tarjetas) + '</b></span>' : '') + '</div></div></section>';
       h += '<div class="quick three"><button class="btn" data-act="mv" data-kind="gasto">' + ic('arrow-up', 'sm') + ' Gasto</button><button class="btn" data-act="mv" data-kind="ingreso">' + ic('arrow-down', 'sm') + ' Ingreso</button><button class="btn" data-act="transfer">' + ic('swap', 'sm') + ' Transferir</button></div>';
 
+      h += '<div class="card"><button class="item" data-act="prefs">' + chipIcon('edit', 'brand') + '<div class="main"><div class="t">Valores por defecto del préstamo</div><div class="s">Interés ' + esc((S.prefs || PREFS0).default_rate) + '% · cuotas · fuente</div></div>' + ic('chevron', 'sm') + '</button></div>';
       h += '<div class="sec"><h2>Cuentas</h2><button class="lnk" data-act="newacc">+ Nueva</button></div><div class="card">';
       accounts.forEach(function (ac) {
         var tc = ac.kind === 'tarjeta', sub = tc ? (ac.cupo_disponible != null ? 'Cupo disponible ' + money(ac.cupo_disponible) : 'Tarjeta') : (ac.pay_info ? 'Cobro: ' + ac.pay_info : ac.kind);
@@ -740,7 +818,8 @@
   function more() {
     var t = theme(), n = outbox().length;
     function seg(v, l) { return '<button data-act="theme" data-val="' + v + '" class="' + (t === v ? 'on' : '') + '">' + l + '</button>'; }
-    var h = appbar('Más', 'Ajustes y herramientas') + '<div class="card">' +
+    var h = appbar('Más', S.spaceName ? 'Espacio: ' + S.spaceName : 'Ajustes y herramientas') + '<div class="card">' +
+      (S.isAdmin ? row('users', 'Panel administrativo', 'Crear y gestionar espacios para otras personas', 'goadmin') : '') +
       '<div class="item" style="cursor:default">' + chipIcon('moon', '') + '<div class="main"><div class="t">Tema</div></div><div class="seg">' + seg('auto', 'Auto') + seg('light', 'Claro') + seg('dark', 'Oscuro') + '</div></div>' +
       (pkSupported() ? (pkId() ? row('shield', 'Face ID activado', 'Se pide al abrir la app. Toca para desactivarlo', 'pkoff') : row('shield', 'Activar Face ID', 'Pídelo cada vez que abras la app', 'pkon')) : '') +
       row('refresh', 'Sincronización', n ? n + ' cambio(s) por sincronizar' : 'Todo al día', 'outbox') +
@@ -760,19 +839,22 @@
   function v(id) { return $.trim($('#' + id).val()); }
 
   function loanForm(opts) {
-    var l = opts.loan || {}, h = '', per = l.periodicity || (opts.loan ? '0' : 'mensual'), n = l.installments || (opts.loan ? '' : DEF_N.mensual);
+    var l = opts.loan || {}, h = '', df = loanDefaults();
+    var per = opts.loan ? (l.periodicity && l.installments ? l.periodicity : '0') : df.per;
+    var n = opts.loan ? (l.installments || '') : df.n;
     if (!opts.loan) {
-      h += field('f_name', 'Persona (si no existe, se crea)', opts.name || '', 'text', 'list="plnames" autocomplete="off" autocapitalize="words"') +
-        '<datalist id="plnames">' + S.persons.map(function (p) { return '<option value="' + esc(p.name) + '">'; }).join('') + '</datalist>' + field('f_phone', 'Teléfono (opcional)', '', 'tel');
+      h += '<label for="f_name">Persona (si no existe, se crea)</label><div class="ac"><input id="f_name" type="text" autocomplete="off" autocapitalize="words" placeholder="Escribe el nombre">' +
+        '<button type="button" class="acx" id="f_unlock" hidden aria-label="Cambiar persona">Cambiar</button><div class="acbox" id="f_sug" role="listbox" hidden></div></div>' +
+        field('f_phone', 'Teléfono (opcional)', '', 'tel');
     }
     function popt(val, lbl) { return '<option value="' + val + '"' + (per === val ? ' selected' : '') + '>' + lbl + '</option>'; }
     h += field('f_amount', 'Monto prestado (COP)', l.principal ? num(l.principal) : '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') +
-      field('f_rate', 'Interés mensual %', l.rate != null ? l.rate : '', 'text', 'inputmode="decimal" placeholder="0"') +
+      field('f_rate', 'Interés mensual %', l.rate != null ? l.rate : df.rate, 'text', 'inputmode="decimal" placeholder="' + esc(df.rate) + '"') +
       field('f_start', 'Fecha del préstamo', l.start_date || today(), 'date') +
       '<div class="two"><div>' + select('f_per', 'Pago en cuotas', popt('mensual', 'Mensuales') + popt('quincenal', 'Quincenales') + popt('semanal', 'Semanales') + popt('0', 'Sin cuotas')) + '</div><div>' + field('f_n', '# de cuotas', n, 'text', 'inputmode="numeric" placeholder="2"') + '</div></div>' +
       '<div class="hintline" id="f_hint"></div>' +
       '<div id="f_duewrap" style="display:none">' + field('f_due', 'Vence (sin cuotas)', l.due_date || '', 'date') + '</div>' +
-      select('f_src', 'Fuente del dinero', accOptions(l.account_id != null ? l.account_id : (opts.loan ? '' : S.lastSrc), 'No registrada')) +
+      select('f_src', 'Fuente del dinero', accOptions(opts.loan ? (l.account_id != null ? l.account_id : '') : df.acc, 'No registrada')) +
       '<label for="f_notes">Notas</label><textarea id="f_notes" rows="2">' + esc(l.notes || '') + '</textarea>';
     return Sheet.fire({
       title: opts.loan ? 'Editar préstamo' : 'Nuevo préstamo', html: h, showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
@@ -785,17 +867,65 @@
         }
         $('#f_per').on('change', function () { if (this.value !== '0') { $('#f_n').val(DEF_N[this.value]); } hint(); });
         $('#f_n, #f_start').on('input change', hint); hint();
+        if (!opts.loan) { personPicker(opts.name || ''); }
       },
       preConfirm: function () {
         var p = v('f_per'), d = { principal: v('f_amount'), rate: v('f_rate') || 0, start_date: v('f_start'), notes: v('f_notes') || null, account_id: v('f_src') || null };
         if (p === '0') { d.installments = 0; d.due_date = v('f_due') || null; }
         else { d.periodicity = p; d.installments = parseInt(v('f_n'), 10) || DEF_N[p]; }
-        if (!opts.loan) { d.person_name = v('f_name'); d.phone = v('f_phone'); if (!d.person_name) { Swal.showValidationMessage('Falta el nombre'); return false; } }
+        if (!opts.loan) {
+          var pid = $('#f_name').data('pid');
+          d.person_name = v('f_name');
+          if (pid) { d.person_id = pid; } else { d.phone = v('f_phone'); }
+          if (!d.person_name) { Swal.showValidationMessage('Falta el nombre'); return false; }
+          // recordar la elección también sin conexión (el servidor la guarda al crear el préstamo)
+          S.prefs = $.extend({}, S.prefs || PREFS0, { last_periodicity: p, last_installments: p === '0' ? null : d.installments, last_account_id: d.account_id ? +d.account_id : '' });
+        }
         if (!d.principal) { Swal.showValidationMessage('Falta el monto'); return false; }
-        S.lastSrc = d.account_id || '';
         return d;
       }
     });
+  }
+  // Autocompletar de personas: sugerencias solo al escribir; al elegir una, nombre y teléfono quedan bloqueados
+  function personPicker(preset) {
+    var $n = $('#f_name'), $p = $('#f_phone'), $box = $('#f_sug'), $x = $('#f_unlock'), list = [], at = -1;
+    function lock(pp) {
+      $n.val(pp.name).prop('readonly', true).data('pid', pp.id).addClass('locked');
+      $p.val(pp.phone || '').prop('readonly', true).addClass('locked').attr('placeholder', pp.phone ? '' : 'Sin teléfono');
+      $x.prop('hidden', false); $box.prop('hidden', true).empty();
+      $('#f_amount').trigger('focus');
+    }
+    function unlock() {
+      $n.val('').prop('readonly', false).removeData('pid').removeClass('locked');
+      $p.val('').prop('readonly', false).removeClass('locked').attr('placeholder', '');
+      $x.prop('hidden', true); $n.trigger('focus');
+    }
+    function show() {
+      var q = norm($n.val()).trim();
+      if (!q) { $box.prop('hidden', true).empty(); list = []; return; }
+      list = S.persons.filter(function (pp) { return norm(pp.name).indexOf(q) !== -1 || String(pp.phone || '').indexOf(q) !== -1; })
+        .sort(function (a, b) { return (norm(a.name).indexOf(q) === 0 ? 0 : 1) - (norm(b.name).indexOf(q) === 0 ? 0 : 1) || a.name.localeCompare(b.name); }).slice(0, 6);
+      at = -1;
+      if (!list.length) { $box.html('<div class="acnew">Nueva persona: <b>' + esc($n.val()) + '</b></div>').prop('hidden', false); return; }
+      $box.html(list.map(function (pp, i) {
+        var t = pp.totales || {};
+        return '<button type="button" class="acitem" role="option" data-i="' + i + '">' + av(pp.name) + '<span class="m"><b>' + esc(pp.name) + '</b><small>' + esc(pp.phone || 'Sin teléfono') + (t.total_adeudado > 0 ? ' · debe ' + money(t.total_adeudado) : '') + '</small></span></button>';
+      }).join('')).prop('hidden', false);
+    }
+    $n.on('input', show);
+    $n.on('keydown', function (e) {
+      if ($box.prop('hidden') || !list.length) { return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; $box.find('.acitem').removeClass('on').eq(at).addClass('on'); }
+      else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); lock(list[at]); }
+    });
+    // mousedown: elige antes de que el campo pierda el foco
+    $box.on('mousedown touchstart', '.acitem', function (e) { e.preventDefault(); lock(list[+$(this).data('i')]); });
+    $n.on('blur', function () { setTimeout(function () { $box.prop('hidden', true); }, 150); });
+    $x.on('click', unlock);
+    if (preset) {
+      var hit = S.persons.filter(function (pp) { return norm(pp.name) === norm(preset); })[0];
+      if (hit) { lock(hit); } else { $n.val(preset); }
+    }
   }
   function newLoan(name) {
     loanForm({ name: name }).then(function (r) {
@@ -834,6 +964,88 @@
     open.forEach(function (l) { opts[l.id] = l.person_name + ' · #' + l.id + ' · debe ' + money(l.calculo.total_adeudado); });
     Sheet.fire({ title: '¿Quién abonó?', input: 'select', inputOptions: opts, showCancelButton: true, confirmButtonText: 'Continuar', cancelButtonText: 'Cancelar' })
       .then(function (r) { if (r.isConfirmed) { pay(parseInt(r.value, 10)); } });
+  }
+
+  function prefsForm() {
+    var p = S.prefs || PREFS0, per = p.default_periodicity || 'mensual';
+    function popt(val, lbl) { return '<option value="' + val + '"' + (per === val ? ' selected' : '') + '>' + lbl + '</option>'; }
+    Sheet.fire({
+      title: 'Valores por defecto', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
+      html: '<p class="hint" style="margin:0 0 6px">Se usan al crear un préstamo. Las cuotas y la fuente cambian solas a la última opción que elijas.</p>' +
+        field('s_rate', 'Interés mensual %', p.default_rate, 'text', 'inputmode="decimal"') +
+        '<div class="two"><div>' + select('s_per', 'Pago en cuotas', popt('mensual', 'Mensuales') + popt('quincenal', 'Quincenales') + popt('semanal', 'Semanales') + popt('0', 'Sin cuotas')) + '</div><div>' +
+        field('s_n', '# de cuotas', p.default_installments, 'text', 'inputmode="numeric"') + '</div></div>' +
+        select('s_acc', 'Fuente del dinero', accOptions(p.default_account_id || '', 'No registrada')),
+      didOpen: function () {
+        $('#s_per').on('change', function () { $('#s_n').prop('disabled', this.value === '0'); if (this.value !== '0' && !$('#s_n').data('t')) { $('#s_n').val(DEF_N[this.value]); } });
+        $('#s_n').on('input', function () { $(this).data('t', 1); });
+        $('#s_n').prop('disabled', per === '0');
+      },
+      preConfirm: function () {
+        var r = String(v('s_rate')).replace(',', '.');
+        if (r === '' || isNaN(+r) || +r < 0 || +r > 100) { Swal.showValidationMessage('Interés entre 0 y 100'); return false; }
+        var o = { default_rate: r, default_periodicity: v('s_per'), default_account_id: v('s_acc') || null };
+        if (o.default_periodicity !== '0') { o.default_installments = parseInt(v('s_n'), 10) || DEF_N[o.default_periodicity]; }
+        return o;
+      }
+    }).then(function (r) {
+      if (!r.isConfirmed) { return; }
+      api('PUT', 'settings', r.value).done(function (d) {
+        if (d.ajustes) { S.prefs = $.extend({}, PREFS0, d.ajustes); }
+        toast(d.pendiente ? d.texto : 'Valores por defecto guardados');
+        if (location.hash === '#/yo') { yo(); }
+      }).fail(fail);
+    });
+  }
+
+  // ---------- Panel administrativo (solo el dueño) ----------
+  function kb(n) { n = Number(n || 0); return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+  function adminView() {
+    if (!S.isAdmin) { toast('Solo el administrador puede entrar aquí', 'info'); location.hash = '#/inicio'; return; }
+    skeleton();
+    api('GET', 'admin/spaces').done(function (d) {
+      var sp = d.espacios || [];
+      var h = appbar('Administración', 'Espacios para otras personas', '<button class="iconbtn" data-act="newspace" aria-label="Nuevo espacio">' + ic('plus') + '</button><a class="iconbtn" href="#/inicio" aria-label="Inicio">' + ic('home') + '</a>');
+      h += '<p class="hint">Cada espacio empieza en blanco y está separado del tuyo: la persona entra con su <b>usuario</b> y su contraseña y solo ve sus propios datos.</p>';
+      h += '<div class="quick"><button class="btn primary" data-act="newspace">' + ic('plus', 'sm') + ' Nuevo espacio</button><button class="btn" data-act="prefs">' + ic('edit', 'sm') + ' Valores por defecto</button></div>';
+      h += '<div class="sec"><h2>Espacios (' + sp.length + ')</h2></div>';
+      if (!sp.length) { h += '<div class="card empty">' + ic('users') + '<p><b>Aún no hay espacios</b><br>Crea uno para que otra persona registre sus préstamos.</p></div>'; }
+      else {
+        h += '<div class="card">';
+        sp.forEach(function (s) {
+          h += '<div class="item spaceitem" style="cursor:default">' + av(s.name) + '<div class="main"><div class="t">' + esc(s.name) + ' ' + (s.active ? '<span class="tag pagado">activo</span>' : '<span class="tag vencido">desactivado</span>') + '</div><div class="s">Usuario: <b>' + esc(s.slug) + '</b> · ' + esc(kb(s.bytes)) + ' · desde ' + esc(shortDate(s.created_at)) + '</div>' +
+            '<div class="spacebtns"><button class="btn sm" data-act="spacepw" data-id="' + s.id + '" data-name="' + esc(s.name) + '">Cambiar clave</button><button class="btn sm ' + (s.active ? 'danger' : 'primary') + '" data-act="spacetoggle" data-id="' + s.id + '" data-on="' + (s.active ? 1 : 0) + '" data-name="' + esc(s.name) + '">' + (s.active ? 'Desactivar' : 'Activar') + '</button></div></div></div>';
+        });
+        h += '</div>';
+      }
+      $view.html(h);
+    }).fail(function (xhr) {
+      if (isNetFail(xhr)) { $view.html('<div class="card empty" style="margin-top:40px">' + ic('alert') + '<p><b>El panel necesita conexión</b></p><button class="btn primary" data-act="goadmin">Reintentar</button></div>'); }
+      else { fail(xhr); location.hash = '#/inicio'; }
+    });
+  }
+  function spaceForm() {
+    Sheet.fire({
+      title: 'Nuevo espacio', showCancelButton: true, confirmButtonText: 'Crear', cancelButtonText: 'Cancelar', focusConfirm: false, showLoaderOnConfirm: true,
+      html: field('n_name', 'Nombre de la persona', '', 'text', 'autocapitalize="words" maxlength="60"') +
+        field('n_user', 'Usuario para entrar', '', 'text', 'autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="30" placeholder="ej. ana"') +
+        field('n_pw', 'Contraseña (mín. 6)', '', 'text', 'autocapitalize="none" autocomplete="new-password" spellcheck="false"') +
+        '<p class="hint">Envíale el usuario y la contraseña. En la pantalla de entrada escribe el usuario en "Espacio".</p>',
+      didOpen: function () {
+        var touched = false;
+        $('#n_user').on('input', function () { touched = true; });
+        $('#n_name').on('input', function () { if (!touched) { $('#n_user').val(norm(this.value).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)); } });
+      },
+      preConfirm: function () {
+        if (!v('n_name')) { Swal.showValidationMessage('Falta el nombre'); return false; }
+        if (String($('#n_pw').val()).length < 6) { Swal.showValidationMessage('La contraseña debe tener al menos 6 caracteres'); return false; }
+        return api('POST', 'admin/spaces', { nombre: v('n_name'), usuario: v('n_user'), password: $('#n_pw').val() }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
+      }
+    }).then(function (r) {
+      if (!r.isConfirmed || !r.value) { return; }
+      Sheet.fire({ title: 'Espacio creado', confirmButtonText: 'Listo', html: '<p>' + esc(r.value.texto) + '</p>' });
+      adminView();
+    });
   }
 
   var CATS = {
@@ -918,6 +1130,22 @@
     unsent: function ($b) { api('DELETE', 'reminders/' + $b.data('id')).done(function () { reload(); }).fail(fail); },
     theme: function ($b) { setTheme($b.data('val')); more(); },
     outbox: showOutbox,
+    gran: function ($b) { S.gran = String($b.data('val')); try { localStorage.setItem('cobro.gran', S.gran); } catch (e) { /* nada */ } $b.addClass('on').siblings().removeClass('on'); loadStats(); },
+    rango: function ($b) { S.meses = String($b.data('val')); try { localStorage.setItem('cobro.meses', S.meses); } catch (e) { /* nada */ } $b.addClass('on').siblings().removeClass('on'); loadStats(); },
+    prefs: prefsForm,
+    goadmin: function () { if (location.hash === '#/admin') { adminView(); } else { location.hash = '#/admin'; } },
+    newspace: spaceForm,
+    spacepw: function ($b) {
+      var id = $b.data('id');
+      Sheet.fire({ title: 'Nueva contraseña', text: 'Para ' + $b.data('name'), input: 'text', inputAttributes: { autocapitalize: 'none', autocomplete: 'new-password' }, showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', showLoaderOnConfirm: true,
+        preConfirm: function (pw) { if (String(pw).length < 6) { Swal.showValidationMessage('Mínimo 6 caracteres'); return false; } return api('PUT', 'admin/spaces/' + id, { password: pw }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); }); }
+      }).then(function (r) { if (r.isConfirmed && r.value) { toast('Contraseña cambiada'); } });
+    },
+    spacetoggle: function ($b) {
+      var id = $b.data('id'), on = +$b.data('on') === 1;
+      function go() { api('PUT', 'admin/spaces/' + id, { active: !on }).done(function () { toast(on ? 'Espacio desactivado' : 'Espacio activado'); adminView(); }).fail(fail); }
+      if (on) { danger('¿Desactivar ' + $b.data('name') + '?', 'No podrá entrar (se cierra su sesión). Sus datos se conservan y puedes activarlo de nuevo.', 'Desactivar').then(function (r) { if (r.isConfirmed) { go(); } }); } else { go(); }
+    },
     pkon: function () {
       pkEnable().done(function () { toast('Face ID activado'); more(); }).fail(function (e) { if (e !== 'cancel') { toast(e, 'error'); } });
     },
@@ -1035,7 +1263,7 @@
   verTag();
   function boot() {
     api('GET', 'me').done(function (d) {
-      if (d.autenticado) { route(); sync(); } else { login(); }
+      if (d.autenticado) { if (d.espacio) { setSpace(d.espacio.slug, d.espacio.name, d.admin); } route(); sync(); } else { login(); }
     }).fail(function (xhr) {
       // Sin red o servidor caído: se abre con lo guardado en el teléfono
       if (isNetFail(xhr) && Store.get('c:summary')) { route(); } else if (isNetFail(xhr)) { noData(xhr); } else { login(); }

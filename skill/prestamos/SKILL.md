@@ -33,7 +33,7 @@ Siempre usa `curl -s` y muestra al usuario el campo `texto` de la respuesta (vie
 | Migrar de WhatsApp u otro sistema | Extrae los préstamos del texto, **muéstrale una tabla para confirmar**, luego `POST ?r=import` `{items:[…]}` con `ref` estable (ej. `wa-carlos-2025-11-01-500000`) para poder repetir sin duplicar |
 
 ## Reglas
-- Montos en pesos enteros; interés = **% mensual por mes completo** (si el préstamo empezó, ya debe el mes entero); el interés impago pasa a capital el mes siguiente; un abono paga primero interés y, si el del mes ya está pagado, va a capital. Si el usuario no dice interés, usa 0 y **dilo en la respuesta**.
+- Montos en pesos enteros; interés = **% mensual por mes completo** (si el préstamo empezó, ya debe el mes entero); el interés impago pasa a capital el mes siguiente; un abono paga primero interés y, si el del mes ya está pagado, va a capital. Si el usuario no dice interés, el servidor aplica el interés por defecto (10% salvo que se cambie en `PUT ?r=settings`); **dilo en la respuesta**.
 - Cuotas: por defecto 2 meses (`cuotas`, `periodicidad` semanal|quincenal|mensual; `cuotas:0` = sin plan). Dilo en la respuesta (el `texto` ya lo menciona).
 - Fuente del dinero: `cuenta` (nombre/id) en préstamos y `account_id` en abonos. Recordatorios: `GET ?r=reminders&solo=atrasados` lista quién no abonó este mes y trae `mensaje` listo para WhatsApp; `POST ?r=reminders {person_id}` lo marca como recordado. Dinero propio: `GET ?r=finance`, `POST ?r=movements`.
 - Agrega `"cid":"<id único>"` a los POST si puedes reintentar (no duplica).

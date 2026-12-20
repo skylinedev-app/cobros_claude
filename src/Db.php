@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 5;
+    private const LATEST = 6;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -153,6 +153,20 @@ final class Db
                     ->execute([$info, Repo::nameKey('Bre-B'), '']);
             }
             $pdo->exec('PRAGMA user_version = 5');
+        }
+        if ($v < 6) {
+            // Ajustes por espacio (interés por defecto, última cuota/fuente usadas)
+            $pdo->exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)');
+            // Espacios de otras personas (solo se usa en la base principal; cada espacio tiene su propio archivo)
+            $pdo->exec("CREATE TABLE IF NOT EXISTS spaces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )");
+            $pdo->exec('PRAGMA user_version = 6');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

@@ -72,27 +72,44 @@ final class Auth
         return isset($server['HTTP_X_REQUESTED_WITH']) && $server['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest';
     }
 
-    public function login(string $password, string $ip): void
+    /**
+     * Entrada con contraseña. $space '' = espacio principal (contraseña de config.php);
+     * otro = espacio invitado, con su $hash (null si el usuario no existe: falla igual, sin revelarlo).
+     */
+    public function login(string $password, string $ip, string $space = '', ?string $hash = null): void
     {
         if ($this->repo->recentFailures($ip, self::WINDOW) >= self::MAX_FAILS) {
             throw new ApiException(429, 'Demasiados intentos; espera 15 minutos');
         }
-        $hash = (string) ($this->cfg['admin_password_hash'] ?? '');
-        if ($hash === '' || !password_verify($password, $hash)) {
+        if ($space === '') {
+            $hash = (string) ($this->cfg['admin_password_hash'] ?? '');
+        }
+        $ok = $hash !== null && $hash !== '' && password_verify($password, $hash);
+        if ($hash === null) {
+            password_hash($password, PASSWORD_DEFAULT); // usuario inexistente: tarda lo mismo que uno real
+        }
+        if (!$ok) {
             $this->repo->recordFailure($ip);
-            throw new ApiException(401, 'Contraseña incorrecta');
+            throw new ApiException(401, $space === '' ? 'Contraseña incorrecta' : 'Usuario o contraseña incorrectos');
         }
         $this->repo->clearFailures($ip);
-        $this->openSession();
+        $this->openSession($space);
     }
 
-    /** Abre la sesión ya verificada la identidad (contraseña o Face ID). */
-    public function openSession(): void
+    /** Abre la sesión ya verificada la identidad (contraseña o Face ID), atada a un espacio. */
+    public function openSession(string $space = ''): void
     {
         self::startSession();
         session_regenerate_id(true);
         $_SESSION['auth'] = true;
+        $_SESSION['space'] = $space;
         $_SESSION['born'] = $_SESSION['seen'] = time();
+    }
+
+    /** Espacio de la sesión actual ('' = principal). Llamar después de method(). */
+    public function space(): string
+    {
+        return session_status() === PHP_SESSION_ACTIVE ? (string) ($_SESSION['space'] ?? '') : '';
     }
 
     public function logout(): void
