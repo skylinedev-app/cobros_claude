@@ -515,7 +515,77 @@
     else if (name === 'admin') { adminView(); }
     else { home(); }
     if (S.openNew) { S.openNew = false; setTimeout(function () { newLoan(''); }, 250); }
+    // Guía de bienvenida: sola para quien empieza (espacio sin personas) y una sola vez por espacio
+    if (!tourAsked && !tourDone() && S.persons && !S.persons.length && !S.openNew) {
+      tourAsked = true;
+      setTimeout(function () { if (!Swal.isVisible() && !locked && !S.loginOpen) { startTour(); } }, 900);
+    }
   }
+
+  // ---------- Guía de bienvenida ----------
+  var tourAsked = false, tourAt = 0, TOUR = [];
+  function tourKey() { return 'cobro.tour.' + (curSpace || 'main'); }
+  function tourDone() { try { return localStorage.getItem(tourKey()) === '1'; } catch (e) { return true; } }
+  function tourSteps() {
+    var first = S.spaceName ? String(S.spaceName).split(' ')[0] : '';
+    var st = [
+      { title: 'Hola' + (first ? ', ' + first : '') + ' 👋', text: 'Te muestro en un minuto todo lo que hay en Cobro: dónde registrar préstamos, cómo cobrar y cómo llevar tu dinero. Puedes saltar la guía cuando quieras.', icon: 'coins' },
+      { route: 'inicio', sel: '#fab', title: 'El botón +', text: 'Desde aquí registras todo: un préstamo nuevo (con cuotas y de dónde salió el dinero), un abono que te hicieron, un gasto, un ingreso o una transferencia entre tus cuentas.' },
+      { route: 'inicio', sel: '#tabbar [data-tab="inicio"]', title: 'Inicio', text: 'Tu tablero: cuánto te deben (capital e intereses), el % que ya recuperaste, la gráfica de lo prestado y cobrado por día, semana o mes, los próximos vencimientos y quién te debe más.' },
+      { route: 'personas', sel: '#tabbar [data-tab="personas"]', title: 'Personas', text: 'Todas las personas a las que les prestas. Búscalas y fíltralas; al tocar una ves sus préstamos, el plan de cuotas, los abonos y puedes escribirle o llamarla.' },
+      { route: 'cobros', sel: '#tabbar [data-tab="cobros"]', title: 'Cobros', text: 'Lo pendiente, quién no ha abonado este mes y la lista para recordar. El mensaje de WhatsApp sale listo: lo revisas, lo cambias si quieres y hasta puedes incluir el historial mes a mes.' },
+      { route: 'yo', sel: '#tabbar [data-tab="yo"]', title: 'Yo', text: 'Tu dinero: cuentas, tarjetas, gastos e ingresos del mes y tu patrimonio. Aquí también eliges los valores por defecto del préstamo (interés, cuotas y fuente) y los datos para que te paguen.' },
+      { route: 'inicio', sel: '#view a[href="#/mas"]', title: 'Más', text: 'Tema claro u oscuro, Face ID para entrar, sincronización, importar préstamos, copia de seguridad, instalar la app en tu teléfono y cerrar sesión.' }
+    ];
+    if (S.isAdmin) { st.push({ route: 'inicio', sel: '#view a[href="#/admin"]', title: 'Panel administrativo', text: 'Solo tú lo ves: crea espacios para otras personas, envíales el enlace para su contraseña y adminístralos.' }); }
+    st.push({ title: 'Funciona hasta sin internet', text: 'Si te quedas sin señal, la app sigue abierta con tus datos y guarda lo que registres para enviarlo después. ¡Empieza registrando tu primer préstamo con el botón +!', icon: 'check', last: true });
+    return st;
+  }
+  function startTour() {
+    TOUR = tourSteps(); tourAt = 0;
+    if (!$('#tour').length) {
+      $('body').append('<div id="tour" class="tour" role="dialog" aria-modal="true" aria-live="polite"><div class="tourblock"></div><div class="tourspot"></div>' +
+        '<div class="tourcard"><div class="tourhead"><span class="tourico"></span><span class="tourstep"></span></div><h3 class="tourtitle"></h3><p class="tourtext"></p>' +
+        '<div class="tourdots"></div><div class="tourbtns"><button type="button" class="lnk" data-tour="skip">Saltar</button><span style="flex:1"></span>' +
+        '<button type="button" class="btn sm" data-tour="prev">Atrás</button><button type="button" class="btn sm primary" data-tour="next">Siguiente</button></div></div></div>');
+    }
+    $('#tour').prop('hidden', false);
+    showTourStep();
+  }
+  function endTour() {
+    try { localStorage.setItem(tourKey(), '1'); } catch (e) { /* sin almacenamiento */ }
+    $('#tour').prop('hidden', true);
+    if (location.hash !== '#/inicio') { location.hash = '#/inicio'; }
+  }
+  function placeTour(el) {
+    var $c = $('#tour .tourcard'), $s = $('#tour .tourspot'), vh = window.innerHeight;
+    if (!el) { $s.addClass('none'); $c.css({ top: '', bottom: '' }).addClass('center'); return; }
+    var r = el.getBoundingClientRect(), pad = 8;
+    $s.removeClass('none').css({ top: r.top - pad, left: r.left - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+    $c.removeClass('center');
+    if (r.top + r.height / 2 > vh / 2) { $c.css({ top: '', bottom: Math.max(12, vh - r.top + 18) }); } else { $c.css({ bottom: '', top: r.bottom + 18 }); }
+  }
+  function showTourStep() {
+    var s = TOUR[tourAt], n = TOUR.length;
+    $('#tour .tourstep').text((tourAt + 1) + ' de ' + n);
+    $('#tour .tourtitle').text(s.title);
+    $('#tour .tourtext').text(s.text);
+    $('#tour .tourico').html(s.icon ? ic(s.icon) : '').toggle(!!s.icon);
+    $('#tour .tourdots').html(TOUR.map(function (x, i) { return '<i class="' + (i === tourAt ? 'on' : '') + '"></i>'; }).join(''));
+    $('#tour [data-tour="prev"]').prop('hidden', tourAt === 0);
+    $('#tour [data-tour="next"]').text(s.last ? '¡Empezar!' : 'Siguiente');
+    $('#tour [data-tour="skip"]').prop('hidden', !!s.last);
+    function go() { placeTour(s.sel ? document.querySelector(s.sel) : null); }
+    if (s.route && location.hash !== '#/' + s.route) { location.hash = '#/' + s.route; setTimeout(go, 450); } else { go(); }
+  }
+  $(document).on('click', '[data-tour]', function () {
+    var a = $(this).data('tour');
+    if (a === 'skip') { endTour(); return; }
+    if (a === 'prev' && tourAt > 0) { tourAt--; showTourStep(); return; }
+    if (a === 'next') { if (tourAt >= TOUR.length - 1) { endTour(); } else { tourAt++; showTourStep(); } }
+  });
+  $(document).on('keydown', function (e) { if (e.key === 'Escape' && $('#tour').length && !$('#tour').prop('hidden')) { endTour(); } });
+  $(window).on('resize', function () { if ($('#tour').length && !$('#tour').prop('hidden')) { var s = TOUR[tourAt]; placeTour(s && s.sel ? document.querySelector(s.sel) : null); } });
 
   // ---------- Piezas ----------
   function kpi(icon, cls, v, k, extra) { return '<div class="kpi"><span class="chip ' + cls + '">' + ic(icon, 'sm') + '</span><div style="min-width:0"><div class="v num">' + esc(v) + '</div><div class="k">' + esc(k) + (extra || '') + '</div></div></div>'; }
@@ -868,6 +938,7 @@
       (S.isAdmin ? row('users', 'Panel administrativo', 'Crear y gestionar espacios para otras personas', 'goadmin') : '') +
       '<div class="item" style="cursor:default">' + chipIcon('moon', '') + '<div class="main"><div class="t">Tema</div></div><div class="seg">' + seg('auto', 'Auto') + seg('light', 'Claro') + seg('dark', 'Oscuro') + '</div></div>' +
       (pkSupported() ? (pkId() ? row('shield', 'Face ID activado', 'Se pide al abrir la app. Toca para desactivarlo', 'pkoff') : row('shield', 'Activar Face ID', 'Pídelo cada vez que abras la app', 'pkon')) : '') +
+      row('grid', 'Ver guía de la app', 'Un recorrido rápido por todo lo que puedes hacer', 'tour') +
       row('refresh', 'Sincronización', n ? n + ' cambio(s) por sincronizar' : 'Todo al día', 'outbox') +
       row('upload', 'Importar préstamos', 'Pega un JSON (WhatsApp u otros sistemas)', 'import') +
       row('shield', 'Backup ahora', 'Comprimido y cifrado → correo / Drive', 'backup');
@@ -1223,6 +1294,7 @@
     unsent: function ($b) { api('DELETE', 'reminders/' + $b.data('id')).done(function () { reload(); }).fail(fail); },
     theme: function ($b) { setTheme($b.data('val')); more(); },
     outbox: showOutbox,
+    tour: function () { startTour(); },
     gran: function ($b) { S.gran = String($b.data('val')); try { localStorage.setItem('cobro.gran', S.gran); } catch (e) { /* nada */ } $b.addClass('on').siblings().removeClass('on'); loadStats(); },
     rango: function ($b) { S.meses = String($b.data('val')); try { localStorage.setItem('cobro.meses', S.meses); } catch (e) { /* nada */ } $b.addClass('on').siblings().removeClass('on'); loadStats(); },
     prefs: prefsForm,

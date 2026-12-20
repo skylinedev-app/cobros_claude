@@ -246,3 +246,22 @@ body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:n
 .sheet .wacheck, .wacheck { display:flex !important; flex-direction:row; align-items:center; gap:8px; margin-top:10px; font-size:.9rem; color:var(--ink); text-align:left; cursor:pointer; }
 .sheet .wacheck input, .wacheck input { width:20px !important; height:20px !important; min-height:0; margin:0 !important; padding:0; flex:none; accent-color:var(--brand); }
 #loginform .loginlink + .loginlink { margin-top:-8px; }
+
+/* Guía de bienvenida */
+.tour { position:fixed; inset:0; z-index:95; }
+.tour[hidden] { display:none; }
+.tourblock { position:absolute; inset:0; }
+.tourspot { position:fixed; border-radius:18px; box-shadow:0 0 0 9999px rgba(3,10,8,.72); outline:2px solid var(--brand); outline-offset:2px; transition:all .35s cubic-bezier(.2,.8,.2,1); pointer-events:none; }
+.tourspot.none { top:50% !important; left:50% !important; width:0 !important; height:0 !important; outline:0; }
+.tourcard { position:fixed; left:14px; right:14px; max-width:440px; margin:0 auto; padding:16px 16px 12px; border-radius:20px; background:var(--surface); color:var(--ink); border:1px solid var(--line); box-shadow:0 24px 60px -20px rgba(0,0,0,.6); animation:rise .35s cubic-bezier(.2,.8,.2,1) both; }
+.tourcard.center { top:50%; transform:translateY(-50%); animation:none; }
+.tourhead { display:flex; align-items:center; gap:10px; }
+.tourico { width:42px; height:42px; border-radius:14px; display:grid; place-items:center; background:color-mix(in srgb, var(--brand) 18%, transparent); color:var(--brand); }
+.tourstep { margin-left:auto; font-size:.75rem; color:var(--muted); font-weight:650; }
+.tourtitle { margin:8px 0 4px; font-size:1.2rem; letter-spacing:-.01em; }
+.tourtext { margin:0; color:var(--muted); line-height:1.45; font-size:.95rem; }
+.tourdots { display:flex; gap:5px; justify-content:center; margin:12px 0 8px; }
+.tourdots i { width:6px; height:6px; border-radius:99px; background:var(--line); transition:all .25s; }
+.tourdots i.on { width:18px; background:var(--brand); }
+.tourbtns { display:flex; align-items:center; gap:8px; }
+.tourbtns .lnk { background:none; border:0; color:var(--muted); font:inherit; cursor:pointer; padding:8px 4px; }
