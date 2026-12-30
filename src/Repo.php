@@ -450,6 +450,24 @@ final class Repo
         }
     }
 
+    /** Guarda la prueba de aceptación: versión del texto y fecha. */
+    public function acceptTerms(int $id, string $version): void
+    {
+        $this->pdo->prepare('UPDATE spaces SET terms_version = ?, terms_at = ? WHERE id = ?')->execute([$version, self::now(), $id]);
+    }
+
+    public function deleteSpace(int $id): void
+    {
+        $this->pdo->prepare('DELETE FROM spaces WHERE id = ?')->execute([$id]);
+    }
+
+    /** Registro de acciones sensibles (sin contraseñas, enlaces ni montos). Se conserva un año. */
+    public function audit(string $action, ?string $detail, ?string $ip): void
+    {
+        $this->pdo->prepare('DELETE FROM audit WHERE at < ?')->execute([date('Y-m-d H:i:s', time() - 365 * 86400)]);
+        $this->pdo->prepare('INSERT INTO audit (at, action, detail, ip) VALUES (?,?,?,?)')->execute([date('Y-m-d H:i:s'), $action, $detail, $ip]);
+    }
+
     public function setSpaceToken(int $id, ?string $hash, ?int $expires, ?string $kind): void
     {
         $this->pdo->prepare('UPDATE spaces SET token_hash = ?, token_expires = ?, token_kind = ? WHERE id = ?')->execute([$hash, $expires, $kind, $id]);

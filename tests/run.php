@@ -267,15 +267,15 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 8', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 8);
+check('versión del esquema = 9', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 9);
 check('la base con datos recibe la llave Bre-B', $migrated->query("SELECT pay_info FROM accounts WHERE name = 'Bre-B'")->fetchColumn(), '@recogedor (llave Bre-B, funciona desde cualquier banco)');
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v8.bak', is_file($old . '.pre-v8.bak'), true);
+check('se creó la copia previa .pre-v9.bak', is_file($old . '.pre-v9.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v8.bak');
+@unlink($old . '.pre-v9.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -285,13 +285,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v8)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 8);
+check('BD v2 sin idempotency se repara (v9)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 9);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v8.bak');
+@unlink($fix . '.pre-v9.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -543,6 +543,19 @@ check('saldar: métricas cuentan solo lo cobrado', $st['total']['cobrado'], 1200
 check('abono normal: sin descuento y sigue debiendo', [$r['descuento'], $r['prestamo']['calculo']['total_adeudado']], [0, 60000]);
 $dh = Calculator::history(['principal' => 150000, 'rate' => 0, 'start_date' => '2026-01-01'], [['id' => 1, 'amount' => 120000, 'paid_at' => '2026-02-01'], ['id' => 2, 'amount' => 30000, 'paid_at' => '2026-02-01', 'kind' => 'descuento']], '2026-03-01');
 check('historial: el descuento sale como descuento', strpos(Ledger::historyText(['prestamos' => [['start_date' => '2026-01-01', 'historial' => $dh]]]), '− $30.000 descuento 1 feb') !== false, true);
+
+echo "Términos, auditoría y dominio\n";
+$tRepo = new Repo(Db::connect(':memory:'));
+$tSp = $tRepo->createSpace('ana', 'Ana', 'x');
+check('espacio nuevo: faltan los términos', Spaces::termsPending($tSp), true);
+$tRepo->acceptTerms((int) $tSp['id'], Spaces::TERMS_VERSION);
+$tSp = $tRepo->getSpace((int) $tSp['id']);
+check('aceptados: queda versión y fecha', [Spaces::termsPending($tSp), !empty($tSp['terms_at'])], [false, true]);
+$tRepo->audit('prueba', 'ana', '127.0.0.1');
+check('auditoría guarda la acción', $tRepo->pdo()->query('SELECT action FROM audit')->fetchColumn(), 'prueba');
+check('sin allowed_hosts no se bloquea', cobro_host_allowed([], ['HTTP_HOST' => 'x.com']), true);
+check('dominio permitido y local pasan', [cobro_host_allowed(['allowed_hosts' => ['a.com']], ['HTTP_HOST' => 'A.com:443']), cobro_host_allowed(['allowed_hosts' => ['a.com']], ['HTTP_HOST' => 'localhost']), cobro_host_allowed(['allowed_hosts' => ['a.com']], [])], [true, true, true]);
+check('otro dominio se rechaza', cobro_host_allowed(['allowed_hosts' => ['a.com']], ['HTTP_HOST' => 'copia.com']), false);
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

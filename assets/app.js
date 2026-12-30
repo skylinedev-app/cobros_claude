@@ -262,7 +262,7 @@
     var q = outbox(), h = '<div class="card">';
     if (!q.length) { h += '<div class="empty" style="padding:18px">' + ic('check') + '<p>Todo sincronizado</p></div>'; }
     q.forEach(function (op) {
-      h += '<div class="item" style="cursor:default"><div class="main"><div class="t">' + esc(opLabel(op)) + '</div><div class="s ' + (op.err ? 'bad' : '') + '">' + esc(op.err || ('Guardado ' + new Date(op.at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))) + '</div></div><a href="#" data-act="dropop" data-id="' + esc(op.id) + '" style="color:var(--danger);font-size:.8rem">descartar</a></div>';
+      h += '<div class="item" style="cursor:default"><div class="main"><div class="t">' + esc(opLabel(op)) + '</div><div class="s ' + (op.err ? 'bad' : '') + '">' + esc(op.err || ('Guardado ' + new Date(op.at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))) + '</div></div><a href="#" data-act="dropop" data-id="' + esc(op.id) + '" style="color:var(--danger);font-size:var(--fs-sm)">descartar</a></div>';
     });
     h += '</div><p class="hint">' + (net === 'ok' ? 'Hay conexión: se envían solos.' : (net === 'offline' ? 'Sin internet: se enviarán al volver la conexión.' : 'El servidor no responde: se reintenta cada 20 s.')) + '</p>';
     Sheet.fire({ title: 'Por sincronizar', html: h, showCancelButton: true, confirmButtonText: 'Sincronizar ahora', cancelButtonText: 'Cerrar', showConfirmButton: q.length > 0 })
@@ -304,7 +304,30 @@
     S.loaded = false;
     var cb = loginCb; loginCb = null;
     if (typeof cb === 'function') { cb(); }
+    if (curSpace) { S.termsPending = true; checkTerms(); }
     route(); sync();
+  }
+  // ---------- Términos (solo espacios): se aceptan una vez por versión del texto ----------
+  function checkTerms() {
+    api('GET', 'me').done(function (d) {
+      if (d.terminos_pendientes) { S.termsPending = true; termsSheet(); return; }
+      var was = S.termsPending; S.termsPending = false;
+      if (was && S.loaded) { route(); }
+    }).fail(function () { S.termsPending = false; });
+  }
+  function termsSheet() {
+    Sheet.fire({
+      title: 'Antes de seguir', allowOutsideClick: false, allowEscapeKey: false, showCancelButton: true, confirmButtonText: 'Aceptar', cancelButtonText: 'Cerrar sesión',
+      html: '<p>Lee los <a href="legal.php?p=terminos" target="_blank" rel="noopener">términos</a> y la <a href="legal.php?p=privacidad" target="_blank" rel="noopener">política de tratamiento de datos</a>.</p><label class="wacheck"><input type="checkbox" id="t_ok"> <span>Soy mayor de 18 años y acepto los términos y la política de datos</span></label>',
+      showLoaderOnConfirm: true,
+      preConfirm: function () {
+        if (!$('#t_ok').is(':checked')) { Swal.showValidationMessage('Marca la casilla para aceptar'); return false; }
+        return api('POST', 'terms/accept', { acepta: true }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
+      }
+    }).then(function (r) {
+      if (r.isConfirmed) { S.termsPending = false; route(); }
+      else if (r.dismiss === Swal.DismissReason.cancel) { actions.logout(); }
+    });
   }
   // Pantalla de entrada (a pantalla completa). onOk se ejecuta al entrar bien.
   function login(onOk) {
@@ -346,6 +369,7 @@
     S.loginOpen = true;
     $('#spacewrap, #loginpk, #adminlink, #forgotlink').prop('hidden', true);
     $('#pw2wrap').prop('hidden', false);
+    $('#termswrap').prop('hidden', !info.pide_terminos); $('#terms').prop('checked', false);
     $('#loginform h1').text('Hola, ' + String(info.nombre).split(' ')[0]);
     $('.loginsub').text((info.tipo === 'invite' ? 'Crea tu contraseña para tu espacio ' : 'Crea una contraseña nueva para tu espacio ') + info.usuario);
     $('#pw').attr({ placeholder: 'Contraseña nueva (mín. 6)', autocomplete: 'new-password' });
@@ -368,9 +392,11 @@
     if (setToken) {
       if (String(pw).length < 6) { loginErr('La contraseña debe tener al menos 6 caracteres'); return; }
       if (pw !== $('#pw2').val()) { loginErr('Las contraseñas no coinciden'); return; }
+      var ask = !$('#termswrap').prop('hidden');
+      if (ask && !$('#terms').is(':checked')) { loginErr('Marca la casilla para aceptar los términos y la política de datos'); return; }
       var $s = $('#loginbtn').addClass('loginbtn-load').text('Guardando…');
-      api('POST', 'token/password', { token: setToken, password: pw }).done(function (r) {
-        setToken = null; $('#pw2').val(''); $('#pw2wrap').prop('hidden', true);
+      api('POST', 'token/password', { token: setToken, password: pw, acepta: ask }).done(function (r) {
+        setToken = null; $('#pw2').val(''); $('#pw2wrap, #termswrap').prop('hidden', true);
         $('#loginform h1').text('Cobro'); $('#pw').attr({ placeholder: 'Contraseña', autocomplete: 'current-password' }); $('#forgotlink, #adminlink').prop('hidden', false);
         setSpace(r.espacio.slug, r.espacio.name, false);
         toast('Contraseña creada. ¡Bienvenido!');
@@ -527,7 +553,7 @@
     else { home(); }
     if (S.openNew) { S.openNew = false; setTimeout(function () { newLoan(''); }, 250); }
     // Guía de bienvenida: sola para quien empieza (espacio sin personas) y una sola vez por espacio
-    if (!tourAsked && !tourDone() && S.persons && !S.persons.length && !S.openNew) {
+    if (!tourAsked && !S.termsPending && !tourDone() && S.persons && !S.persons.length && !S.openNew) {
       tourAsked = true;
       setTimeout(function () { if (!Swal.isVisible() && !locked && !S.loginOpen) { startTour(); } }, 900);
     }
@@ -656,7 +682,7 @@
       var pts = d.serie.map(function (x) { return { label: statLabel(x.k), cobrado: x.cobrado, prestado: x.prestado }; });
       var per = meses === '1' ? 'último mes' : 'últimos ' + meses + ' meses';
       $('#statbody').html('<div class="head"><div><b class="num">' + money(d.total.cobrado) + '</b>' + delta(d.total.cobrado, d.previo.cobrado) + '<small>cobrado · ' + per + '</small></div>' +
-        '<div style="text-align:right"><b class="num" style="font-size:1rem">' + money(d.total.prestado) + '</b>' + delta(d.total.prestado, d.previo.prestado) + '<small>prestado</small></div></div>' +
+        '<div style="text-align:right"><b class="num" style="font-size:var(--fs-lg)">' + money(d.total.prestado) + '</b>' + delta(d.total.prestado, d.previo.prestado) + '<small>prestado</small></div></div>' +
         areaChart(pts) + '<div class="legend" style="justify-content:center;margin-top:4px"><span><i style="background:var(--brand)"></i>Cobrado</span><span><i style="background:var(--amber)"></i>Prestado</span><span style="color:var(--muted)">vs. periodo anterior</span></div>');
     }).fail(function () { $('#statbody').html('<p class="hint" style="text-align:center">Sin datos guardados para este periodo.</p>'); });
   }
@@ -769,7 +795,7 @@
     var sent = r.enviado ? '<button class="check on" data-act="unsent" data-id="' + r.person_id + '" aria-label="Quitar check">' + ic('check', 'sm') + '</button>' : '<button class="check" data-act="sent" data-id="' + r.person_id + '" aria-label="Marcar como recordado">' + ic('check', 'sm') + '</button>';
     var wa = r.phone ? '<button class="btn sm primary" data-act="wa" data-id="' + r.person_id + '">' + ic('chat', 'sm') + (r.enviado ? ' Reenviar' : ' WhatsApp') + '</button>' : '<button class="btn sm" data-act="editperson" data-id="' + r.person_id + '">' + ic('phone', 'sm') + ' Agregar teléfono</button>';
     return '<div class="card loan rem' + (r.enviado ? ' done' : '') + '"><div class="top" data-act="person" data-id="' + r.person_id + '" style="cursor:pointer"><div style="display:flex;gap:10px;align-items:center;min-width:0">' + av(r.name) +
-      '<div style="min-width:0"><h3>' + esc(r.name) + '</h3><div class="meta">' + tags + '</div></div></div><b class="num" style="font-size:1.05rem">' + money(r.total_adeudado) + '</b></div>' + loans +
+      '<div style="min-width:0"><h3>' + esc(r.name) + '</h3><div class="meta">' + tags + '</div></div></div><b class="num" style="font-size:var(--fs-lg)">' + money(r.total_adeudado) + '</b></div>' + loans +
       '<div class="lrow" style="justify-content:space-between;align-items:center">' + wa + '<span class="sentl">' + (r.enviado ? 'Recordado ' + esc(shortDate(r.enviado.sent_at)) : 'Sin recordar') + '</span>' + sent + '</div></div>';
   }
   function cobros() {
@@ -789,14 +815,14 @@
         h += '<div class="card loan"><div class="top" style="cursor:pointer" data-act="person" data-id="' + l.person_id + '"><div style="display:flex;gap:10px;align-items:center;min-width:0">' + av(l.person_name) +
           '<div style="min-width:0"><h3>' + esc(l.person_name) + '</h3><div class="meta">#' + l.id + ' · ' + esc(l.rate) + '% mensual' + (d ? ' · <span class="' + d.cls + '">' + esc(d.txt) + '</span>' : '') + '</div></div></div><span class="tag ' + esc(c.estado) + '">' + esc(c.estado) + '</span></div>' +
           '<div class="prog"><i style="width:' + loanProgress(l) + '%"></i></div><div class="meta">Capital pagado ' + loanProgress(l) + '% · ' + money(c.capital_pagado) + ' de ' + money(l.principal) + pendingTag(l) + '</div>' +
-          '<div class="lrow" style="justify-content:space-between;align-items:center"><b class="num" style="font-size:1.15rem">' + money(c.total_adeudado) + '</b><button class="btn sm primary" data-act="pay" data-id="' + l.id + '">Abonar</button></div></div>';
+          '<div class="lrow" style="justify-content:space-between;align-items:center"><b class="num" style="font-size:var(--fs-lg)">' + money(c.total_adeudado) + '</b><button class="btn sm primary" data-act="pay" data-id="' + l.id + '">Abonar</button></div></div>';
       });
     } else if (S.cob === 'atr') {
       h += '<p class="hint">Personas con deuda que <b>no han abonado este mes</b>. Primero los atrasados.</p>';
       h += late.length ? late.map(remCard).join('') : '<div class="card empty">' + ic('check') + '<p><b>Nadie sin abono</b><br>Todos los deudores abonaron este mes.</p></div>';
     } else {
       var pct = S.rem.length ? Math.round(done / S.rem.length * 100) : 0;
-      h += '<div class="card" style="padding:12px 14px;margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:.86rem"><b>Recordados este mes</b><span class="num">' + done + ' de ' + S.rem.length + '</span></div><div class="prog" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>';
+      h += '<div class="card" style="padding:12px 14px;margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:var(--fs-base)"><b>Recordados este mes</b><span class="num">' + done + ' de ' + S.rem.length + '</span></div><div class="prog" style="margin-top:8px"><i style="width:' + pct + '%"></i></div></div>';
       h += S.rem.length ? S.rem.map(remCard).join('') : '<div class="card empty">' + ic('check') + '<p><b>Nadie te debe</b></p></div>';
     }
     $view.html(h);
@@ -932,7 +958,7 @@
       h += '<section class="hero"><div class="lbl">' + esc(ac.name) + ' · ' + esc(KIND_LABEL[ac.kind] || ac.kind) + '</div><div class="big num">' + (tc && ac.deuda > 0 ? '-' + money(ac.deuda) : money(ac.saldo)) + '</div><div class="row"><div class="pills">' +
         '<span class="pill">Entró <b class="num">' + money(tin) + '</b></span><span class="pill">Salió <b class="num">' + money(tout) + '</b></span>' +
         (tc && ac.cupo_disponible != null ? '<span class="pill">Cupo <b class="num">' + money(ac.cupo_disponible) + '</b></span>' : '') + '</div></div></section>';
-      if (ac.pay_info || ac.notes) { h += '<div class="card" style="padding:12px 14px;margin-top:12px;color:var(--muted);font-size:.9rem">' + (ac.pay_info ? 'Para que te paguen: ' + esc(ac.pay_info) : '') + (ac.pay_info && ac.notes ? '<br>' : '') + (ac.notes ? esc(ac.notes) : '') + '</div>'; }
+      if (ac.pay_info || ac.notes) { h += '<div class="card" style="padding:12px 14px;margin-top:12px;color:var(--muted);font-size:var(--fs-base)">' + (ac.pay_info ? 'Para que te paguen: ' + esc(ac.pay_info) : '') + (ac.pay_info && ac.notes ? '<br>' : '') + (ac.notes ? esc(ac.notes) : '') + '</div>'; }
       if (!mv.length) { h += '<div class="sec"><h2>Movimientos</h2></div><div class="card empty">' + ic('wallet') + '<p>Esta cuenta aún no tiene movimientos</p></div>'; }
       order.forEach(function (k) {
         h += '<div class="sec"><h2>' + esc(monthLabel(k)) + '</h2></div><div class="card">';
@@ -965,7 +991,7 @@
 
       h += '<div class="sec"><h2>' + esc(monthLabel(S.month)) + '</h2><span><button class="iconbtn sm" data-act="mprev" aria-label="Mes anterior">' + ic('back', 'sm') + '</button> <button class="iconbtn sm" data-act="mnext" aria-label="Mes siguiente" style="transform:scaleX(-1)">' + ic('back', 'sm') + '</button></span></div>';
       h += '<div class="kpis">' + kpi('arrow-down', 'ok', money(m.ingresos), 'Ingresos') + kpi('arrow-up', 'bad', money(m.gastos), 'Gastos') + kpi('coins', 'amb', money(m.prestado), 'Prestado') + kpi('check', 'brand', money(m.cobrado), 'Cobrado') + '</div>';
-      h += '<div class="card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center"><span style="color:var(--muted)">Flujo neto del mes</span><b class="num" style="font-size:1.1rem;color:' + (m.neto >= 0 ? 'var(--ok)' : 'var(--danger)') + '">' + money(m.neto) + '</b></div>';
+      h += '<div class="card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center"><span style="color:var(--muted)">Flujo neto del mes</span><b class="num" style="font-size:var(--fs-lg);color:' + (m.neto >= 0 ? 'var(--ok)' : 'var(--danger)') + '">' + money(m.neto) + '</b></div>';
 
       var cats = y.gastos_por_categoria || [];
       if (cats.length) {
@@ -995,6 +1021,7 @@
   }
   function standalone() { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; }
   function row(icon, t, s, act) { return '<button class="item" data-act="' + act + '">' + chipIcon(icon, '') + '<div class="main"><div class="t">' + t + '</div><div class="s">' + s + '</div></div>' + ic('chevron', 'sm') + '</button>'; }
+  function legalRow(p, t) { return '<a class="item" href="legal.php?p=' + p + '" target="_blank" rel="noopener">' + chipIcon('shield', '') + '<div class="main"><div class="t">' + t + '</div></div>' + ic('chevron', 'sm') + '</a>'; }
   function more() {
     var t = theme(), n = outbox().length;
     function seg(v, l) { return '<button data-act="theme" data-val="' + v + '" class="' + (t === v ? 'on' : '') + '">' + l + '</button>'; }
@@ -1010,7 +1037,9 @@
       if (S.deferred) { h += row('download', 'Instalar app', 'Ábrela como una app en tu pantalla de inicio', 'install'); }
       else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) { h += row('download', 'Instalar app', 'En Safari: Compartir → Añadir a pantalla de inicio', 'iosinstall'); }
     }
-    h += row('logout', 'Cerrar sesión', 'Salir y borrar los datos guardados de este teléfono', 'logout') + '</div><div class="ver">Cobro · v' + esc(APP_VERSION) + (APP_BUILD ? ' · ' + APP_BUILD : '') + '</div>';
+    h += row('logout', 'Cerrar sesión', 'Salir y borrar los datos guardados de este teléfono', 'logout') +
+      (curSpace ? row('trash', 'Eliminar mi cuenta', 'Borra tu espacio y todos sus datos', 'delaccount') : '') + '</div>' +
+      '<div class="card">' + legalRow('terminos', 'Términos y condiciones') + legalRow('privacidad', 'Política de tratamiento de datos') + '</div><div class="ver">Cobro · v' + esc(APP_VERSION) + (APP_BUILD ? ' · ' + APP_BUILD : '') + '</div>';
     $view.html(h);
   }
 
@@ -1449,24 +1478,38 @@
       Sheet.fire({ title: 'Creando backup…', didOpen: function () { Swal.showLoading(); }, allowOutsideClick: false, showConfirmButton: false });
       api('POST', 'backup').done(function (d) {
         var b = d.backup;
-        Sheet.fire({ title: b.errores.length ? 'Backup con avisos' : 'Backup listo', confirmButtonText: 'Listo', html: '<p>' + esc(b.archivo) + '<br><span style="color:var(--muted)">' + esc(b.bytes) + ' bytes' + (b.cifrado ? ' · cifrado' : '') + '</span></p><p>Correo: <b>' + (b.correo ? 'enviado' : 'no') + '</b> · Drive: <b>' + (b.drive ? 'subido' : 'no') + '</b></p>' + (b.errores.length ? '<p style="color:var(--danger);font-size:.85rem">' + esc(b.errores.join('; ')) + '</p>' : '') });
+        Sheet.fire({ title: b.errores.length ? 'Backup con avisos' : 'Backup listo', confirmButtonText: 'Listo', html: '<p>' + esc(b.archivo) + '<br><span style="color:var(--muted)">' + esc(b.bytes) + ' bytes' + (b.cifrado ? ' · cifrado' : '') + '</span></p><p>Correo: <b>' + (b.correo ? 'enviado' : 'no') + '</b> · Drive: <b>' + (b.drive ? 'subido' : 'no') + '</b></p>' + (b.errores.length ? '<p style="color:var(--danger);font-size:var(--fs-base)">' + esc(b.errores.join('; ')) + '</p>' : '') });
       }).fail(function (xhr) { Swal.close(); fail(xhr); });
     },
     import: function () {
       Sheet.fire({
         title: 'Importar préstamos', showCancelButton: true, confirmButtonText: 'Importar', cancelButtonText: 'Cancelar',
-        html: '<p style="color:var(--muted);font-size:.85rem;margin:0 0 6px">Pega un JSON con <code>items</code>. Con <b>ref</b> único puedes repetirlo sin duplicar.</p><textarea id="imp" rows="9" style="font-family:monospace;font-size:.8rem" placeholder=\'{"items":[{"person_name":"Ana","principal":300000,"rate":8,"start_date":"2025-11-01","ref":"wa-001"}]}\'></textarea>',
+        html: '<p style="color:var(--muted);font-size:var(--fs-base);margin:0 0 6px">Pega un JSON con <code>items</code>. Con <b>ref</b> único puedes repetirlo sin duplicar.</p><textarea id="imp" rows="9" style="font-family:monospace;font-size:var(--fs-sm)" placeholder=\'{"items":[{"person_name":"Ana","principal":300000,"rate":8,"start_date":"2025-11-01","ref":"wa-001"}]}\'></textarea>',
         preConfirm: function () { try { return JSON.parse($('#imp').val()); } catch (e) { Swal.showValidationMessage('JSON inválido'); return false; } }
       }).then(function (r) {
         if (!r.isConfirmed) { return; }
         api('POST', 'import', r.value).done(function (d) {
-          Sheet.fire({ title: d.ok ? 'Importado' : 'Revisa los errores', confirmButtonText: 'Listo', html: '<p>' + esc(d.texto) + '</p>' + (d.errores ? '<pre style="font-size:.78rem;white-space:pre-wrap">' + esc(JSON.stringify(d.errores, null, 1)) + '</pre>' : '') });
+          Sheet.fire({ title: d.ok ? 'Importado' : 'Revisa los errores', confirmButtonText: 'Listo', html: '<p>' + esc(d.texto) + '</p>' + (d.errores ? '<pre style="font-size:var(--fs-sm);white-space:pre-wrap">' + esc(JSON.stringify(d.errores, null, 1)) + '</pre>' : '') });
           if (d.ok) { reload(); }
         }).fail(fail);
       });
     },
     install: function () { if (S.deferred) { S.deferred.prompt(); S.deferred = null; } },
     iosinstall: function () { Sheet.fire({ title: 'Instalar en iPhone', confirmButtonText: 'Entendido', html: '<p>Abre esta página en <b>Safari</b>, toca <b>Compartir</b> y luego <b>Añadir a pantalla de inicio</b>.</p>' }); },
+    delaccount: function () {
+      Sheet.fire({
+        title: 'Eliminar mi cuenta', input: 'password', inputPlaceholder: 'Tu contraseña', inputAttributes: { autocomplete: 'current-password' },
+        html: '<p>Se borran tu espacio, las personas, los préstamos y todo tu dinero registrado. No se puede deshacer. Escribe tu contraseña para confirmar.</p>',
+        showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar', customClass: $.extend({}, CLS, { confirmButton: 'btn danger' }), showLoaderOnConfirm: true,
+        preConfirm: function (pw) {
+          if (!pw) { Swal.showValidationMessage('Escribe tu contraseña'); return false; }
+          return api('POST', 'account/delete', { password: pw }).then(null, function (xhr) { Swal.showValidationMessage(errText(xhr)); });
+        }
+      }).then(function (r) {
+        if (!r.isConfirmed || !r.value) { return; }
+        Store.clear(); if (pkSpace() === curSpace) { pkSet(''); } setSpace('', '', false); S.loaded = false; $view.html(''); renderBanner(); login(); toast('Tu cuenta y tus datos se eliminaron');
+      });
+    },
     logout: function () {
       var n = outbox().length;
       function go() { api('POST', 'logout').always(function () { Store.clear(); S.loaded = false; $view.html(''); renderBanner(); login(); }); }
@@ -1516,7 +1559,7 @@
   verTag();
   function boot() {
     api('GET', 'me').done(function (d) {
-      if (d.autenticado) { if (d.espacio) { setSpace(d.espacio.slug, d.espacio.name, d.admin); } route(); sync(); } else { login(); }
+      if (d.autenticado) { if (d.espacio) { setSpace(d.espacio.slug, d.espacio.name, d.admin); } S.termsPending = !!d.terminos_pendientes; route(); sync(); if (S.termsPending) { termsSheet(); } } else { login(); }
     }).fail(function (xhr) {
       // Sin red o servidor caído: se abre con lo guardado en el teléfono
       if (isNetFail(xhr) && Store.get('c:summary')) { route(); } else if (isNetFail(xhr)) { noData(xhr); } else { login(); }

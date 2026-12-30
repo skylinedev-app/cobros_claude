@@ -62,6 +62,8 @@ self.addEventListener('fetch', function (e) {
 
   // Páginas: red primero (con tope), copia guardada si no hay red
   if (req.mode === 'navigate') {
+    // Solo la app: otras páginas (legal.php, 404) no deben reemplazar la copia sin conexión
+    if (!/\/(index\.(php|html))?$/.test(url.pathname)) { return; }
     e.respondWith(
       new Promise(function (resolve) {
         var done = false;

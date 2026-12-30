@@ -15,7 +15,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11.14.5/dist/sweetalert2.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11.14.5/dist/sweetalert2.min.css" integrity="sha384-9zhnRArCpusIVIudEVdI3QmXKH9nCjEGc2rNvdcQ1utx3a3zbLtW3rBOeJ2PvupL" crossorigin="anonymous">
   <link rel="stylesheet" href="assets/app.css">
   <script src="assets/theme.js"></script>
 </head>
@@ -76,13 +76,19 @@
         <button type="button" id="pwtoggle" class="pwtoggle" aria-label="Mostrar contraseña">Ver</button>
       </div>
       <div id="pw2wrap" hidden><input id="pw2" type="password" autocomplete="new-password" placeholder="Repite la contraseña" aria-label="Repite la contraseña" class="logininput"></div>
+      <label id="termswrap" class="wacheck termscheck" hidden><input type="checkbox" id="terms"> <span>Soy mayor de 18 años y acepto los <a href="legal.php?p=terminos" target="_blank" rel="noopener">términos</a> y la <a href="legal.php?p=privacidad" target="_blank" rel="noopener">política de tratamiento de datos</a></span></label>
       <div id="loginerr" class="loginerr" role="alert" hidden></div>
       <button type="submit" id="loginbtn" class="btn primary block">Entrar</button>
       <button type="button" id="loginpk" class="btn block" hidden>Entrar con Face ID</button>
       <button type="button" id="forgotlink" class="loginlink">¿Olvidaste tu contraseña?</button>
       <button type="button" id="adminlink" class="loginlink">Panel administrativo</button>
+      <footer class="loginfoot">
+        <p>Cobro solo usa una cookie necesaria para mantener tu sesión.</p>
+        <p><a href="legal.php?p=terminos" target="_blank" rel="noopener">Términos</a> <a href="legal.php?p=privacidad" target="_blank" rel="noopener">Privacidad</a></p>
+        <p><!--legal--></p>
+        <p id="loginver"></p>
+      </footer>
     </form>
-    <div class="loginfoot" id="loginver"></div>
   </div>
   <div id="vertag" class="vertag" aria-label="Versión de la app"></div>
   <div id="upd" class="updbar" role="status" hidden><span>Hay una versión nueva</span> <button type="button" id="updbtn" class="bannerbtn">Actualizar</button></div>
@@ -96,8 +102,8 @@
     <a href="#/yo" data-tab="yo"><svg class="ic"><use href="#i-user"/></svg><span>Yo</span></a>
   </nav>
 
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.14.5/dist/sweetalert2.all.min.js"></script>
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js" integrity="sha384-1H217gwSVyLSIfaLxHbE7dRb3v4mYCKbpQvzx0cegeju1MVsGrX5xXxAvs/HgeFs" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.14.5/dist/sweetalert2.all.min.js" integrity="sha384-YB/DdIkloKoRpclWB8bNcYXWakt57USgtQPDzvnIDHYU0lasD5eWlXVo1S4ODukY" crossorigin="anonymous"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

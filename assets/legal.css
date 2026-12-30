@@ -1,0 +1,15 @@
+/* Páginas legales y 404: texto legible, sin depender de la app */
+:root { --bg:#f4f3ee; --ink:#13201c; --muted:#55645e; --line:#dcdacf; --brand:#0f766e; color-scheme:light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0b1311; --ink:#e8f0ed; --muted:#9db1a9; --line:#22332d; --brand:#2dd4bf; } }
+* { box-sizing:border-box; }
+body { margin:0 auto; max-width:720px; padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); background:var(--bg); color:var(--ink); font:1rem/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow-wrap:break-word; }
+nav { display:flex; flex-wrap:wrap; gap:0 24px; border-bottom:1px solid var(--line); }
+a { color:var(--brand); }
+nav a { display:inline-flex; align-items:center; min-height:44px; }
+nav a[aria-current] { font-weight:700; text-decoration:none; }
+a:focus-visible { outline:3px solid var(--brand); outline-offset:2px; }
+h1 { font-size:1.75rem; line-height:1.2; margin:32px 0 4px; letter-spacing:-.02em; }
+h2 { font-size:1.125rem; margin:32px 0 8px; }
+p, ul { margin:0 0 16px; } li { margin-bottom:8px; }
+.v, footer { color:var(--muted); font-size:.875rem; }
+footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--line); }

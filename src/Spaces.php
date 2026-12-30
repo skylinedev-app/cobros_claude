@@ -9,6 +9,8 @@ declare(strict_types=1);
 final class Spaces
 {
     public const MIN_PASSWORD = 6;
+    /** Versión vigente de términos y política (legal.php). Si cambian de fondo, subirla vuelve a pedir la aceptación. */
+    public const TERMS_VERSION = '2026-12-30';
     private const INVITE_TTL = 259200; // 72 h
     private const RESET_TTL = 7200;    // 2 h
 
@@ -112,6 +114,37 @@ final class Spaces
         $main->updateSpace((int) $s['id'], ['password_hash' => password_hash(self::password($pw), PASSWORD_DEFAULT)]);
         $main->setSpaceToken((int) $s['id'], null, null, null);
         return $s;
+    }
+
+    /** ¿Falta que este espacio acepte la versión vigente de los textos legales? */
+    public static function termsPending(array $space): bool
+    {
+        return ($space['terms_version'] ?? null) !== self::TERMS_VERSION;
+    }
+
+    /**
+     * Elimina un espacio: su base, las copias previas a migraciones, sus backups locales y su registro.
+     * Los archivos van primero: si alguno no se puede borrar, el espacio sigue existiendo y se puede reintentar.
+     */
+    public static function delete(array $cfg, Repo $main, array $space): void
+    {
+        $slug = (string) $space['slug'];
+        $path = self::path($cfg, $slug);
+        $files = glob($path . '*') ?: [];
+        $dir = (string) (($cfg['backup'] ?? [])['dir'] ?? 'storage/backups');
+        // Nombre exacto: "espacio-ana" no debe tocar los de "espacio-ana-maria"
+        $re = '/^espacio-' . preg_quote($slug, '/') . '-\d{8}-\d{6}-[0-9a-f]{6}\./';
+        foreach (glob(COBRO_ROOT . '/' . $dir . '/espacio-*') ?: [] as $f) {
+            if (preg_match($re, basename($f))) {
+                $files[] = $f;
+            }
+        }
+        foreach ($files as $f) {
+            if (is_file($f) && !@unlink($f)) {
+                throw new ApiException(500, 'No se pudieron borrar todos los datos. Intenta de nuevo.');
+            }
+        }
+        $main->deleteSpace((int) $space['id']);
     }
 
     private static function emailField(array $b): ?string

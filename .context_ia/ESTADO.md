@@ -53,6 +53,10 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - Migración v8: `payments.kind` ('abono'|'descuento'). `POST payments` con `saldar:true` crea el descuento por lo que falte a esa fecha (`Calculator::summarize(..., $date)`). `simulate` separa `total_pagado` (dinero) de `descontado`; summary/stats/recordatorios ignoran descuentos; `historyText` muestra "− $X descuento".
 - Cliente: `closedCard` + `abonosTl` (pagados abajo en `<details>`), casilla en `pay()`, `accountView` (ruta `#/cuenta/<id>`, usa `movements&month=all&account_id=`), `mvItem` compartido, `refreshMoney`, `numify()` en `api()` (algunos PHP devuelven ids/montos como texto). `Build::VERSION`=1.7.0. 186 pruebas. Probado en navegador con copia aislada `J:/www/cobro_e2e` (datos sintéticos).
 
+### 11ª tanda (2026-12-30): /finalizar-web (v1.8.0)
+- Auditoría en `docs/FINALIZAR_WEB.md`. `legal.php`, `404.html`, `LICENSE`; migración v9 (`spaces.terms_*`, tabla `audit`); rutas `terms/accept` y `account/delete`; `Spaces::delete`; `cobro_security_headers/host_allowed/legal` en bootstrap; SRI en CDN; tokens `--sp-*`/`--fs-*`; `sw.js` solo cachea la app como página offline.
+- Falta: `config.php` → `'legal' => ['responsable','ciudad','correo']`, y el titular en `LICENSE`. Commit local SIN push (regla de la skill).
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.

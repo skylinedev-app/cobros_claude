@@ -66,6 +66,11 @@ Interés **% mensual compuesto por mes completo**:
 
 En el perfil de cada persona, los préstamos pagados van al final y plegados (se abren con un toque). En **Yo**, tocar una cuenta o fuente abre su detalle (`#/cuenta/<id>`): saldo, lo que entró y salió y todos sus movimientos por mes (préstamos, abonos, avances, comisiones, gastos), con botón para editarla.
 
+## Legal y privacidad
+`legal.php` muestra la política de datos y los términos. Los datos del responsable van en `config.php`:
+`'legal' => ['responsable' => '…', 'ciudad' => '…', 'correo' => '…']`. Opcional: `'allowed_hosts' => ['tu-dominio.com']`.
+Si cambian los textos de fondo, sube `Spaces::TERMS_VERSION` y la app vuelve a pedir la aceptación. Auditoría: `docs/FINALIZAR_WEB.md`.
+
 ## API (JSON)
 Base: `api/index.php?r=<ruta>`. Autenticación: `Authorization: Bearer <clave>` (o `X-Api-Key`). Montos en COP enteros; fechas `AAAA-MM-DD` (o `hoy`). Los campos aceptan alias en español (`persona`, `monto`, `interes`, `fecha`, `vence`, `notas`, `telefono`, `abono`).
 

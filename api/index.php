@@ -8,6 +8,7 @@ header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store');
 header('X-App-Build: ' . Build::id());
+cobro_security_headers();
 
 function out(int $status, array $payload): void
 {
@@ -18,6 +19,9 @@ function out(int $status, array $payload): void
 
 try {
     $cfg = cobro_config();
+    if (!cobro_host_allowed($cfg, $_SERVER)) {
+        throw new ApiException(403, 'Dominio no autorizado');
+    }
     // La base principal guarda el registro de espacios y el control de intentos de entrada
     $main = Db::connect(Spaces::mainPath($cfg));
     $mainRepo = new Repo($main);
@@ -83,13 +87,23 @@ try {
         if (!$sp) {
             throw new ApiException(404, 'El enlace no es válido o ya venció. Pide uno nuevo.');
         }
-        out(200, ['ok' => true, 'nombre' => $sp['name'], 'usuario' => $sp['slug'], 'tipo' => $sp['token_kind']]);
+        out(200, ['ok' => true, 'nombre' => $sp['name'], 'usuario' => $sp['slug'], 'tipo' => $sp['token_kind'], 'pide_terminos' => Spaces::termsPending($sp)]);
     }
     if ($route === 'token/password' && $method === 'POST') {
         if (!$auth->csrfOk($_SERVER)) {
             throw new ApiException(403, 'Falta cabecera X-Requested-With');
         }
+        $sp = Spaces::byToken($mainRepo, $body['token'] ?? null);
+        $askTerms = $sp !== null && Spaces::termsPending($sp);
+        if ($askTerms && ($body['acepta'] ?? false) !== true) {
+            throw new ApiException(422, 'Para continuar debes aceptar los términos y la política de datos');
+        }
         $sp = Spaces::setPasswordWithToken($mainRepo, $body['token'] ?? null, $body['password'] ?? null);
+        if ($askTerms) {
+            $mainRepo->acceptTerms((int) $sp['id'], Spaces::TERMS_VERSION);
+            $mainRepo->audit('terminos_aceptados', $sp['slug'] . ' ' . Spaces::TERMS_VERSION, $ip);
+        }
+        $mainRepo->audit('clave_por_enlace', (string) $sp['slug'], $ip);
         Spaces::connect($cfg, (string) $sp['slug']);
         $auth->openSession((string) $sp['slug']);
         out(200, ['ok' => true, 'espacio' => ['slug' => $sp['slug'], 'name' => $sp['name']]]);
@@ -128,6 +142,7 @@ try {
             'ok' => true, 'autenticado' => $how !== null, 'build' => Build::id(), 'version' => Build::VERSION,
             'espacio' => $how === null ? null : ($space === '' ? ['slug' => '', 'name' => 'Principal'] : ['slug' => $space, 'name' => $spaceInfo['name']]),
             'admin' => $how !== null && $space === '',
+            'terminos_pendientes' => $spaceInfo !== null && $how !== null && Spaces::termsPending($spaceInfo),
         ]);
     }
     if ($how === null) {
@@ -135,6 +150,34 @@ try {
     }
     if ($how === 'session' && $method !== 'GET' && !$auth->csrfOk($_SERVER)) {
         throw new ApiException(403, 'Falta cabecera X-Requested-With');
+    }
+    // Cuenta propia de un espacio (el principal es del dueño: no se acepta ni se elimina a sí mismo)
+    if ($route === 'terms/accept' || $route === 'account/delete') {
+        if ($how !== 'session' || $space === '') {
+            throw new ApiException(403, 'Solo para espacios');
+        }
+        if ($method !== 'POST') {
+            throw new ApiException(405, 'Método no permitido');
+        }
+        if ($route === 'terms/accept') {
+            if (($body['acepta'] ?? false) !== true) {
+                throw new ApiException(422, 'Marca la casilla para aceptar');
+            }
+            $mainRepo->acceptTerms((int) $spaceInfo['id'], Spaces::TERMS_VERSION);
+            $mainRepo->audit('terminos_aceptados', $space . ' ' . Spaces::TERMS_VERSION, $ip);
+            out(200, ['ok' => true]);
+        }
+        if ($mainRepo->recentFailures($ip, 900) >= 5) {
+            throw new ApiException(429, 'Demasiados intentos; espera 15 minutos');
+        }
+        if (!is_string($body['password'] ?? null) || !password_verify($body['password'], (string) $spaceInfo['password_hash'])) {
+            $mainRepo->recordFailure($ip);
+            throw new ApiException(403, 'Contraseña incorrecta');
+        }
+        Spaces::delete($cfg, $mainRepo, $spaceInfo);
+        $mainRepo->audit('cuenta_eliminada', $space, $ip);
+        $auth->logout();
+        out(200, ['ok' => true, 'texto' => 'Tu cuenta y tus datos se eliminaron.']);
     }
     $pdo = $space === '' ? $main : Spaces::connect($cfg, $space);
     $repo = $space === '' ? $mainRepo : new Repo($pdo);
@@ -145,6 +188,11 @@ try {
             throw new ApiException(403, 'Solo el administrador puede hacer esto');
         }
         [$status, $payload] = Spaces::adminRoute($cfg, $mainRepo, $method, $route, $body, $_SERVER);
+        if ($method !== 'GET') { // qué cambió, nunca los valores
+            $target = $payload['espacio']['slug'] ?? $route;
+            $fields = array_intersect(array_keys($body), ['nombre', 'name', 'correo', 'email', 'password', 'active', 'enviar_enlace']);
+            $mainRepo->audit('admin_' . strtolower($method), $target . ' [' . implode(',', $fields) . ']', $ip);
+        }
         out($status, $payload);
     }
 
@@ -188,6 +236,9 @@ try {
         return (new Backup($cfg, $pdo))->run();
     };
     [$status, $payload] = (new Api($repo, $runner))->handle($method, $route, $_GET, $body);
+    if ($method === 'DELETE' && $status < 300) {
+        $repo->audit('eliminar', $route, $ip);
+    }
     out($status, $payload);
 } catch (ApiException $e) {
     out($e->status, ['ok' => false, 'error' => $e->getMessage()]);

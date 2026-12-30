@@ -2,12 +2,14 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  # Archivos y carpetas ocultos (.git, .env…): prohibidos
+  RewriteRule "(^|/)\.(?!well-known/)" - [F,L]
   # index.html estático nunca se sirve directo: pasa por index.php (versionado y sin caché)
   RewriteRule ^index\.html$ index.php [L]
 </IfModule>
 
 # Nunca servir config, documentos internos ni bases de datos
-<FilesMatch "^(config(\.example)?\.php|\.gitignore|.*\.md|.*\.sqlite.*)$">
+<FilesMatch "^(config(\.example)?\.php|\.gitignore|.*\.md|.*\.sqlite.*|.*\.(bak|gz|enc|log|stackdump)|\.env.*)$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -28,10 +30,13 @@ AddType application/manifest+json .webmanifest
 # src/, bin/, cron/, tests/ y docs/ llevan su propio .htaccess que bloquea todo
 Options -Indexes
 DirectoryIndex index.php index.html
+ErrorDocument 404 /404.html
 
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"
   Header always set X-Frame-Options "DENY"
   Header always set Referrer-Policy "no-referrer"
-  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://code.jquery.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net https://code.jquery.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  Header always set Cross-Origin-Resource-Policy "same-origin"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://code.jquery.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net https://code.jquery.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"
 </IfModule>

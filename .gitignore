@@ -11,3 +11,6 @@
 /storage/*.sqlite-wal
 /storage/*.sqlite-shm
 *.stackdump
+# Datos de otras personas: nunca al repositorio
+/storage/spaces/
+*.bak

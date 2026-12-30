@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 8;
+    private const LATEST = 9;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -185,6 +185,17 @@ final class Db
                 $pdo->exec("ALTER TABLE payments ADD COLUMN kind TEXT NOT NULL DEFAULT 'abono'");
             }
             $pdo->exec('PRAGMA user_version = 8');
+        }
+        if ($v < 9) {
+            // Prueba de aceptación de términos (por espacio) y registro de acciones sensibles
+            $cols = array_column($pdo->query('PRAGMA table_info(spaces)')->fetchAll(), 'name');
+            foreach (['terms_version TEXT', 'terms_at TEXT'] as $col) {
+                if (!in_array(explode(' ', $col)[0], $cols, true)) {
+                    $pdo->exec('ALTER TABLE spaces ADD COLUMN ' . $col);
+                }
+            }
+            $pdo->exec('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT, ip TEXT)');
+            $pdo->exec('PRAGMA user_version = 9');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

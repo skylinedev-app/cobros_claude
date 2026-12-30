@@ -15,7 +15,10 @@ if ($html === '') {
     exit;
 }
 
+cobro_security_headers();
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-cache');
 header('X-App-Build: ' . Build::id());
-echo Build::render($html);
+$legal = cobro_legal();
+$foot = '© ' . date('Y') . ' ' . $legal['responsable'] . ' · ' . $legal['ciudad'] . ' · ' . $legal['correo'];
+echo str_replace('<!--legal-->', htmlspecialchars($foot, ENT_QUOTES, 'UTF-8'), Build::render($html));
