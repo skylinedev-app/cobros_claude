@@ -55,6 +55,7 @@ final class Calculator
         $paidC = 0;
         $excess = 0;
         $total = 0;
+        $discount = 0;
         $periods = 0;
         $next = null;
 
@@ -67,7 +68,7 @@ final class Calculator
             if (strcmp($d, $start) < 0) {
                 $d = $start; // abono anterior al inicio: cuenta como del día de inicio
             }
-            $events[] = [$d, 1, (int) ($p['id'] ?? 0), (int) $p['amount']];
+            $events[] = [$d, 1, (int) ($p['id'] ?? 0), (int) $p['amount'], ($p['kind'] ?? 'abono') === 'descuento'];
         }
         if ($rate > 0) {
             for ($k = 0; $k < 1200; $k++) {
@@ -95,7 +96,12 @@ final class Calculator
                 continue;
             }
             $amount = $e[3];
-            $total += $amount;
+            $isDisc = !empty($e[4]); // el descuento baja la deuda pero no es dinero recibido
+            if ($isDisc) {
+                $discount += $amount;
+            } else {
+                $total += $amount;
+            }
             $toI = min($amount, $interest);
             $interest -= $toI;
             $paidI += $toI;
@@ -105,11 +111,11 @@ final class Calculator
             $paidC += $toC;
             $excess += $left - $toC;
             if ($log !== null) {
-                $log[] = ['t' => 'abono', 'fecha' => $e[0], 'monto' => $amount, 'a_interes' => $toI, 'a_capital' => $toC];
+                $log[] = ['t' => 'abono', 'fecha' => $e[0], 'monto' => $amount, 'a_interes' => $toI, 'a_capital' => $toC, 'descuento' => $isDisc];
             }
         }
         return ['capital' => $capital, 'interes' => $interest, 'pagado_interes' => $paidI, 'pagado_capital' => $paidC,
-            'exceso' => $excess, 'total_pagado' => $total, 'periodos' => $periods, 'proximo' => $next];
+            'exceso' => $excess, 'total_pagado' => $total, 'descontado' => $discount, 'periodos' => $periods, 'proximo' => $next];
     }
 
     /**
@@ -134,7 +140,7 @@ final class Calculator
             if (!$blocks) { // préstamo sin interés: un solo bloque desde el inicio
                 $blocks[] = ['fecha' => (string) $loan['start_date'], 'saldo' => (int) $loan['principal'], 'interes' => 0, 'abonos' => []];
             }
-            $blocks[count($blocks) - 1]['abonos'][] = ['fecha' => $e['fecha'], 'monto' => $e['monto']];
+            $blocks[count($blocks) - 1]['abonos'][] = ['fecha' => $e['fecha'], 'monto' => $e['monto'], 'descuento' => !empty($e['descuento'])];
         }
         if (!$blocks) {
             $blocks[] = ['fecha' => (string) $loan['start_date'], 'saldo' => (int) $loan['principal'], 'interes' => 0, 'abonos' => []];
@@ -172,6 +178,7 @@ final class Calculator
             'interes_pendiente' => $s['interes'],
             'total_adeudado' => $owed,
             'total_pagado' => $s['total_pagado'],
+            'descontado' => $s['descontado'],
             'capital_pagado' => $s['pagado_capital'],
             'interes_pagado' => $s['pagado_interes'],
             'exceso_pagado' => $s['exceso'],

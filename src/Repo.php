@@ -199,10 +199,10 @@ final class Repo
         return $out;
     }
 
-    public function addPayment(int $loanId, int $amount, string $date, ?string $note, ?int $accountId = null): array
+    public function addPayment(int $loanId, int $amount, string $date, ?string $note, ?int $accountId = null, string $kind = 'abono'): array
     {
-        $st = $this->pdo->prepare('INSERT INTO payments (loan_id, amount, paid_at, note, account_id, created_at) VALUES (?,?,?,?,?,?)');
-        $st->execute([$loanId, $amount, $date, $note, $accountId, self::now()]);
+        $st = $this->pdo->prepare('INSERT INTO payments (loan_id, amount, paid_at, note, account_id, kind, created_at) VALUES (?,?,?,?,?,?,?)');
+        $st->execute([$loanId, $amount, $date, $note, $accountId, $kind === 'descuento' ? 'descuento' : 'abono', self::now()]);
         $id = (int) $this->pdo->lastInsertId();
         $q = $this->pdo->prepare('SELECT * FROM payments WHERE id = ?');
         $q->execute([$id]);

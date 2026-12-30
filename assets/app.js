@@ -136,12 +136,12 @@
       if (op.method === 'POST' && r === 'payments') {
         var l = S.loans.filter(function (x) { return x.id === parseInt(d.loan_id, 10); })[0];
         if (!l) { return; }
-        var amt = Math.min(digits(d.amount), l.calculo.total_adeudado);
-        l.calculo.total_adeudado -= amt; l.calculo.total_pagado += amt; l.pend = (l.pend || 0) + amt;
+        var amt = Math.min(digits(d.amount), l.calculo.total_adeudado), cut = d.saldar ? l.calculo.total_adeudado : amt;
+        l.calculo.total_adeudado -= cut; l.calculo.total_pagado += amt; l.pend = (l.pend || 0) + amt;
         if (l.calculo.total_adeudado <= 0) { l.calculo.estado = 'pagado'; }
-        S.summary.total_por_cobrar -= amt; S.summary.total_cobrado += amt;
-        S.persons.forEach(function (p) { if (p.id === l.person_id) { p.totales.total_adeudado -= amt; } });
-        S.rem.forEach(function (x) { if (x.person_id === l.person_id) { x.total_adeudado -= amt; x.abono_mes += amt; x.sin_abono_mes = false; } });
+        S.summary.total_por_cobrar -= cut; S.summary.total_cobrado += amt;
+        S.persons.forEach(function (p) { if (p.id === l.person_id) { p.totales.total_adeudado -= cut; } });
+        S.rem.forEach(function (x) { if (x.person_id === l.person_id) { x.total_adeudado -= cut; x.abono_mes += amt; x.sin_abono_mes = false; } });
       } else if (op.method === 'POST' && r === 'reminders') {
         S.rem.forEach(function (x) { if (x.person_id === parseInt(d.person_id, 10)) { x.enviado = { id: 0, sent_at: new Date(op.at).toISOString() }; } });
       } else if (op.method === 'DELETE' && r === 'reminders') {
@@ -189,6 +189,15 @@
   }
 
   // ---------- API ----------
+  // Algunos PHP/SQLite devuelven ids y montos como texto ("2"); se pasan a número para comparar y sumar bien
+  var NUMK = /^(id|person_id|loan_id|account_id|payment_id|transfer_id|principal|amount|installments|opening|credit_limit|saldo|deuda|cupo_disponible)$/;
+  function numify(o) {
+    if (Array.isArray(o)) { o.forEach(numify); }
+    else if (o && typeof o === 'object') {
+      Object.keys(o).forEach(function (k) { var x = o[k]; if (typeof x === 'string' && NUMK.test(k) && /^-?\d+$/.test(x)) { o[k] = parseInt(x, 10); } else if (x && typeof x === 'object') { numify(x); } });
+    }
+    return o;
+  }
   function api(method, route, data) {
     var dfd = $.Deferred(), isGet = method === 'GET', payload = data;
     if (method === 'POST' && QUEUEABLE.test(route)) { payload = $.extend({ cid: newCid() }, data); }
@@ -196,6 +205,7 @@
       url: API + '?r=' + route, method: method, data: payload ? JSON.stringify(payload) : undefined, timeout: 12000,
       contentType: 'application/json', dataType: 'json', headers: { 'X-Requested-With': 'XMLHttpRequest' }
     }).done(function (d, st, xhr) {
+      numify(d);
       if (net !== 'ok') { net = 'ok'; renderBanner(); }
       if (isGet && route !== 'me' && route.indexOf('passkey') !== 0) { cacheAt = Date.now(); Store.set('c:' + route, { at: cacheAt, d: d }); }
       dfd.resolve(d, st, xhr);
@@ -205,7 +215,7 @@
         setNet(failState());
         if (isGet) {
           var c = (route === 'me' || route.indexOf('passkey') === 0) ? null : Store.get('c:' + route);
-          if (c) { cacheAt = c.at; renderBanner(); dfd.resolve(c.d, 'cache', xhr); return; }
+          if (c) { cacheAt = c.at; renderBanner(); dfd.resolve(numify(c.d), 'cache', xhr); return; }
         } else if (QUEUEABLE.test(route)) {
           enqueue(method, route, payload);
           dfd.resolve({ ok: true, pendiente: true, texto: 'Guardado en el teléfono. Se sincronizará cuando haya conexión.' }, 'queued', xhr);
@@ -502,7 +512,7 @@
   function route() {
     var parts = (location.hash || '#/inicio').replace(/^#\/?/, '').split('/'), name = parts[0] || 'inicio';
     if (name === 'nuevo') { S.openNew = true; history.replaceState(null, '', location.pathname + location.search + '#/inicio'); name = 'inicio'; }
-    setTab(name === 'persona' ? 'personas' : name);
+    setTab(name === 'persona' ? 'personas' : name === 'cuenta' ? 'yo' : name);
     window.scrollTo(0, 0);
     if (!S.loaded) { skeleton(); load().done(function () { render(name, parts); }).fail(noData); } else { render(name, parts); }
   }
@@ -511,6 +521,7 @@
     else if (name === 'cobros') { cobros(); }
     else if (name === 'yo') { yo(); }
     else if (name === 'persona') { personView(parseInt(parts[1], 10)); }
+    else if (name === 'cuenta') { accountView(parseInt(parts[1], 10)); }
     else if (name === 'mas') { more(); }
     else if (name === 'admin') { adminView(); }
     else { home(); }
@@ -808,12 +819,24 @@
       });
       h += '<div class="meta">Cada cuota = capital + interés del mes completo. Es un estimado: cambia si abonas distinto.</div></details>';
     }
-    if ((l.abonos || []).length) {
-      h += '<div class="tl">';
-      l.abonos.forEach(function (a) { h += '<div class="ev"><div><b class="num">' + money(a.amount) + '</b> <span>' + esc(shortDate(a.paid_at)) + (a.note ? ' · ' + esc(a.note) : '') + '</span></div><a href="#" data-act="delpay" data-id="' + a.id + '">quitar</a></div>'; });
-      h += '</div>';
-    }
+    h += abonosTl(l);
     return h + '<div class="lrow"><button class="btn sm primary" data-act="pay" data-id="' + l.id + '">' + ic('plus', 'sm') + ' Abono</button><button class="btn sm" data-act="editloan" data-id="' + l.id + '">' + ic('edit', 'sm') + ' Editar</button><button class="btn sm danger" data-act="delloan" data-id="' + l.id + '">' + ic('trash', 'sm') + '</button></div></div>';
+  }
+  function abonosTl(l) {
+    if (!(l.abonos || []).length) { return ''; }
+    var h = '<div class="tl">';
+    l.abonos.forEach(function (a) {
+      var dsc = a.kind === 'descuento';
+      h += '<div class="ev' + (dsc ? ' disc' : '') + '"><div>' + (dsc ? '<span class="dsc">Descuento</span> ' : '') + '<b class="num">' + money(a.amount) + '</b> <span>' + esc(shortDate(a.paid_at)) + (a.note && !dsc ? ' · ' + esc(a.note) : '') + '</span></div><a href="#" data-act="delpay" data-id="' + a.id + '">quitar</a></div>';
+    });
+    return h + '</div>';
+  }
+  // Préstamo ya pagado: una sola línea plegada; al tocarla se ve el resumen y sus abonos
+  function closedCard(l) {
+    var c = l.calculo;
+    return '<details class="card loan closed"><summary><span class="ct"><b class="num">' + money(l.principal) + '</b> · ' + esc(l.rate) + '% · desde ' + esc(shortDate(l.start_date)) + '</span><span class="tag pagado">pagado</span></summary>' +
+      '<div class="cbody"><div class="meta">Pagó <b class="num">' + money(c.total_pagado) + '</b>' + (c.interes_pagado ? ' · intereses ' + money(c.interes_pagado) : '') + (c.descontado ? ' · descuento ' + money(c.descontado) : '') + (l.notes ? ' · ' + esc(l.notes) : '') + '</div>' +
+      abonosTl(l) + '<div class="lrow"><button class="btn sm" data-act="editloan" data-id="' + l.id + '">' + ic('edit', 'sm') + ' Editar</button><button class="btn sm danger" data-act="delloan" data-id="' + l.id + '">' + ic('trash', 'sm') + '</button></div></div></details>';
   }
   function drawPerson(p, loans) {
     var t = p.totales;
@@ -824,7 +847,12 @@
       '<div class="actions">' + personActions(p) + '<button class="btn sm primary" data-act="newloan" data-name="' + esc(p.name) + '">' + ic('plus', 'sm') + ' Préstamo</button></div>';
     if (p.notes) { h += '<div class="card" style="padding:12px 14px;margin:12px 0;color:var(--muted)">' + esc(p.notes) + '</div>'; }
     h += '<div class="sec"><h2>Préstamos</h2></div>';
-    h += loans.length ? loans.map(loanCard).join('') : '<div class="card empty">' + ic('coins') + '<p>Sin préstamos</p><button class="btn danger sm" data-act="delperson" data-id="' + p.id + '">Eliminar persona</button></div>';
+    var open = loans.filter(function (l) { return l.calculo.estado !== 'pagado'; }), closed = loans.filter(function (l) { return l.calculo.estado === 'pagado'; });
+    if (!loans.length) { h += '<div class="card empty">' + ic('coins') + '<p>Sin préstamos</p><button class="btn danger sm" data-act="delperson" data-id="' + p.id + '">Eliminar persona</button></div>'; }
+    else {
+      h += open.length ? open.map(loanCard).join('') : '<div class="card empty" style="padding:16px">' + ic('check') + '<p>Sin préstamos abiertos</p></div>';
+      if (closed.length) { h += '<div class="sec"><h2>Pagados · ' + closed.length + '</h2></div>' + closed.map(closedCard).join(''); }
+    }
     $view.html(h);
   }
   function personView(id) {
@@ -876,6 +904,46 @@
     y.disponible = cash; y.deuda_tarjetas = debt; y.patrimonio = cash - debt + y.por_cobrar;
     return out;
   }
+  // Un movimiento. Si nace de un préstamo o abono, al tocarlo abre la persona y muestra si ese préstamo ya está pagado.
+  function mvItem(x, inAcc) {
+    var i = MV_ICON[x.kind] || ['coins', 'brand'], inn = x.dir === 'in', del = !x.pend && (x.kind === 'ingreso' || x.kind === 'gasto' || x.kind === 'transferencia');
+    var lid = x.loan_id ? parseInt(x.loan_id, 10) : 0, ln = lid ? S.loans.filter(function (l) { return l.id === lid; })[0] : null;
+    var tag = ln && x.kind === 'prestamo' ? '<span class="tag ' + esc(ln.calculo.estado) + '">' + esc(ln.calculo.estado) + '</span> ' : '';
+    var body = chipIcon(i[0], i[1]) + '<div class="main"><div class="t">' + esc(x.note || x.category || MV_LABEL[x.kind]) + (x.pend ? '<span class="pendtag">⏳ por sincronizar</span>' : '') + '</div><div class="s">' + tag + (inAcc ? '' : esc(x.account_name) + ' · ') + esc(shortDate(x.moved_at)) + (x.category ? ' · ' + esc(x.category) : '') + '</div></div>' +
+      '<div class="amt num" style="color:' + (inn ? 'var(--ok)' : 'var(--ink)') + '">' + (inn ? '+' : '-') + money(x.amount) + (del ? '<small><a href="#" data-act="delmv" data-id="' + x.id + '" style="color:var(--danger)">quitar</a></small>' : '<small>' + esc(MV_LABEL[x.kind]) + '</small>') + '</div>';
+    return ln ? '<button class="item" data-act="person" data-id="' + ln.person_id + '">' + body + '</button>' : '<div class="item" style="cursor:default">' + body + '</div>';
+  }
+  var KIND_LABEL = { efectivo: 'Efectivo', banco: 'Banco', tarjeta: 'Tarjeta de crédito', otro: 'Otro' };
+  // Detalle de una cuenta o fuente: saldo, todo lo que entró y salió (préstamos, abonos, avances, gastos…) y editar
+  function accountView(id) {
+    skeleton();
+    $.when(api('GET', 'accounts'), api('GET', 'movements&month=all&account_id=' + id)).done(function (a, b) {
+      var accounts = a[0].cuentas, ac = accounts.filter(function (x) { return x.id === id; })[0];
+      if (!ac) { location.hash = '#/yo'; return; }
+      S.accounts = accounts;
+      var mv = b[0].movimientos || [], tin = 0, tout = 0, byM = {}, order = [], tc = ac.kind === 'tarjeta';
+      mv.forEach(function (x) {
+        if (x.dir === 'in') { tin += x.amount; } else { tout += x.amount; }
+        var k = String(x.moved_at).slice(0, 7);
+        if (!byM[k]) { byM[k] = []; order.push(k); }
+        byM[k].push(x);
+      });
+      var h = '<div class="appbar"><button class="iconbtn" data-act="back" aria-label="Volver">' + ic('back') + '</button><button class="iconbtn" data-act="editacc" data-id="' + ac.id + '" aria-label="Editar cuenta">' + ic('edit') + '</button></div>';
+      h += '<section class="hero"><div class="lbl">' + esc(ac.name) + ' · ' + esc(KIND_LABEL[ac.kind] || ac.kind) + '</div><div class="big num">' + (tc && ac.deuda > 0 ? '-' + money(ac.deuda) : money(ac.saldo)) + '</div><div class="row"><div class="pills">' +
+        '<span class="pill">Entró <b class="num">' + money(tin) + '</b></span><span class="pill">Salió <b class="num">' + money(tout) + '</b></span>' +
+        (tc && ac.cupo_disponible != null ? '<span class="pill">Cupo <b class="num">' + money(ac.cupo_disponible) + '</b></span>' : '') + '</div></div></section>';
+      if (ac.pay_info || ac.notes) { h += '<div class="card" style="padding:12px 14px;margin-top:12px;color:var(--muted);font-size:.9rem">' + (ac.pay_info ? 'Para que te paguen: ' + esc(ac.pay_info) : '') + (ac.pay_info && ac.notes ? '<br>' : '') + (ac.notes ? esc(ac.notes) : '') + '</div>'; }
+      if (!mv.length) { h += '<div class="sec"><h2>Movimientos</h2></div><div class="card empty">' + ic('wallet') + '<p>Esta cuenta aún no tiene movimientos</p></div>'; }
+      order.forEach(function (k) {
+        h += '<div class="sec"><h2>' + esc(monthLabel(k)) + '</h2></div><div class="card">';
+        byM[k].forEach(function (x) { h += mvItem(x, true); });
+        h += '</div>';
+      });
+      if (mv.length >= 300) { h += '<p class="hint" style="text-align:center">Se muestran los últimos 300 movimientos.</p>'; }
+      $view.html(h);
+    }).fail(function (xhr) { noData(xhr); });
+  }
+  function refreshMoney() { var m = /^#\/cuenta\/(\d+)/.exec(location.hash); if (m) { accountView(parseInt(m[1], 10)); } else { yo(); } }
   function yo() {
     skeleton();
     $.when(api('GET', 'finance&month=' + S.month), api('GET', 'movements&month=' + S.month), api('GET', 'accounts')).done(function (a, b, c) {
@@ -891,7 +959,7 @@
       accounts.forEach(function (ac) {
         var tc = ac.kind === 'tarjeta', sub = tc ? (ac.cupo_disponible != null ? 'Cupo disponible ' + money(ac.cupo_disponible) : 'Tarjeta') : (ac.pay_info ? 'Cobro: ' + ac.pay_info : ac.kind);
         var amt = tc && ac.deuda > 0 ? '<div class="amt num" style="color:var(--danger)">-' + money(ac.deuda) + '<small>debes</small></div>' : '<div class="amt num">' + money(ac.saldo) + '<small>saldo</small></div>';
-        h += '<button class="item" data-act="editacc" data-id="' + ac.id + '">' + chipIcon(tc ? 'card' : 'wallet', tc ? 'amb' : 'brand') + '<div class="main"><div class="t">' + esc(ac.name) + '</div><div class="s">' + esc(sub) + '</div></div>' + amt + '</button>';
+        h += '<button class="item" data-act="acc" data-id="' + ac.id + '">' + chipIcon(tc ? 'card' : 'wallet', tc ? 'amb' : 'brand') + '<div class="main"><div class="t">' + esc(ac.name) + '</div><div class="s">' + esc(sub) + '</div></div>' + amt + '</button>';
       });
       h += '</div>';
 
@@ -910,11 +978,7 @@
       if (!mv.length) { h += '<div class="card empty">' + ic('wallet') + '<p>Sin movimientos este mes</p></div>'; }
       else {
         h += '<div class="card">';
-        mv.forEach(function (x) {
-          var i = MV_ICON[x.kind] || ['coins', 'brand'], inn = x.dir === 'in', del = !x.pend && (x.kind === 'ingreso' || x.kind === 'gasto' || x.kind === 'transferencia');
-          h += '<div class="item" style="cursor:default">' + chipIcon(i[0], i[1]) + '<div class="main"><div class="t">' + esc(x.note || x.category || MV_LABEL[x.kind]) + (x.pend ? '<span class="pendtag">⏳ por sincronizar</span>' : '') + '</div><div class="s">' + esc(x.account_name) + ' · ' + esc(shortDate(x.moved_at)) + (x.category ? ' · ' + esc(x.category) : '') + '</div></div>' +
-            '<div class="amt num" style="color:' + (inn ? 'var(--ok)' : 'var(--ink)') + '">' + (inn ? '+' : '-') + money(x.amount) + (del ? '<small><a href="#" data-act="delmv" data-id="' + x.id + '" style="color:var(--danger)">quitar</a></small>' : '<small>' + esc(MV_LABEL[x.kind]) + '</small>') + '</div></div>';
-        });
+        mv.forEach(function (x) { h += mvItem(x, false); });
         h += '</div>';
       }
       $view.html(h);
@@ -1060,11 +1124,21 @@
       title: 'Registrar abono', showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar', focusConfirm: false,
       html: (loan ? '<p class="hint" style="margin:0 0 6px">Debe <b>' + money(loan.calculo.total_adeudado) + '</b>. Se paga primero el interés; si ya está pagado, va a capital.</p>' : '') +
         field('p_amount', 'Monto (COP)', '', 'text', 'inputmode="numeric" class="js-money" placeholder="0"') + field('p_date', 'Fecha', today(), 'date') +
-        select('p_dst', 'Entra a', accOptions((loan && loan.account_id) || S.lastDst, 'No registrar')) + field('p_note', 'Nota (opcional)', ''),
+        select('p_dst', 'Entra a', accOptions((loan && loan.account_id) || S.lastDst, 'No registrar')) + field('p_note', 'Nota (opcional)', '') +
+        (loan ? '<label class="wacheck"><input type="checkbox" id="p_settle"> <span>Saldar con descuento: con este pago queda en cero</span></label><p class="hint" id="p_shint" hidden></p>' : ''),
+      didOpen: function () {
+        function hint() {
+          var on = $('#p_settle').is(':checked'), owed = loan ? loan.calculo.total_adeudado : 0, amt = digits(v('p_amount'));
+          $('#p_shint').prop('hidden', !on).html(!on ? '' : !amt ? 'Escribe cuánto te paga y el resto se descuenta.' : amt >= owed ? 'No hace falta descuento: el pago cubre lo que debe.' : 'Se descuentan <b>' + money(owed - amt) + '</b> y el préstamo queda pagado. El descuento no cuenta como dinero cobrado.');
+        }
+        $('#p_settle').on('change', hint); $('#p_amount').on('input', hint);
+      },
       preConfirm: function () {
         if (!v('p_amount')) { Swal.showValidationMessage('Falta el monto'); return false; }
         S.lastDst = v('p_dst') || '';
-        return { loan_id: loanId, amount: v('p_amount'), paid_at: v('p_date'), note: v('p_note') || null, account_id: v('p_dst') || null };
+        var o = { loan_id: loanId, amount: v('p_amount'), paid_at: v('p_date'), note: v('p_note') || null, account_id: v('p_dst') || null };
+        if ($('#p_settle').is(':checked')) { o.saldar = true; }
+        return o;
       }
     }).then(function (r) {
       if (!r.isConfirmed) { return; }
@@ -1342,14 +1416,15 @@
     transfer: transferForm,
     mprev: function () { S.month = shiftMonth(S.month, -1); yo(); },
     mnext: function () { S.month = shiftMonth(S.month, 1); yo(); },
-    delmv: function ($b) { var id = $b.data('id'); danger('¿Quitar movimiento?', 'Se actualizará el saldo de la cuenta.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'movements/' + id).done(yo).fail(fail); } }); },
+    delmv: function ($b) { var id = $b.data('id'); danger('¿Quitar movimiento?', 'Se actualizará el saldo de la cuenta.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'movements/' + id).done(refreshMoney).fail(fail); } }); },
+    acc: function ($b) { location.hash = '#/cuenta/' + $b.data('id'); },
     newacc: function () { accForm(null).then(function (r) { if (r.isConfirmed) { api('POST', 'accounts', r.value).done(function (d) { toast(d.pendiente ? d.texto : 'Cuenta creada'); yo(); }).fail(fail); } }); },
     editacc: function ($b) {
       var id = $b.data('id'), a = S.accounts.filter(function (x) { return x.id === id; })[0];
       if (!a) { return; }
       accForm(a).then(function (r) {
-        if (r.isConfirmed) { api('PUT', 'accounts/' + id, r.value).done(function () { toast('Guardado'); yo(); }).fail(fail); }
-        else if (r.isDenied) { danger('¿Eliminar cuenta?', 'Solo se puede si no tiene movimientos ni préstamos.').then(function (d) { if (d.isConfirmed) { api('DELETE', 'accounts/' + id).done(function () { toast('Eliminada'); yo(); }).fail(fail); } }); }
+        if (r.isConfirmed) { api('PUT', 'accounts/' + id, r.value).done(function () { toast('Guardado'); refreshMoney(); }).fail(fail); }
+        else if (r.isDenied) { danger('¿Eliminar cuenta?', 'Solo se puede si no tiene movimientos ni préstamos.').then(function (d) { if (d.isConfirmed) { api('DELETE', 'accounts/' + id).done(function () { toast('Eliminada'); if (location.hash.indexOf('#/cuenta') === 0) { location.hash = '#/yo'; } else { yo(); } }).fail(fail); } }); }
       });
     },
     delpay: function ($b) { var id = $b.data('id'); danger('¿Quitar abono?', 'Se recalculará el saldo.').then(function (r) { if (r.isConfirmed) { api('DELETE', 'payments/' + id).done(reload).fail(fail); } }); },

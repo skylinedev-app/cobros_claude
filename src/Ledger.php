@@ -150,7 +150,7 @@ final class Ledger
                     'abono_mes' => 0, 'prestamos' => [], 'atrasado' => false, 'dias_atraso' => 0];
             }
             foreach ($payments as $p) {
-                if (substr((string) $p['paid_at'], 0, 7) === $period) {
+                if (substr((string) $p['paid_at'], 0, 7) === $period && ($p['kind'] ?? 'abono') !== 'descuento') {
                     $by[$pid]['abono_mes'] += (int) $p['amount'];
                 }
             }
@@ -219,7 +219,7 @@ final class Ledger
                     $lines[] = '+ ' . Api::cop((int) $b['interes']) . ' interés';
                 }
                 foreach ($b['abonos'] as $a) {
-                    $lines[] = '− ' . Api::cop((int) $a['monto']) . ' abono ' . self::shortDate((string) $a['fecha']);
+                    $lines[] = '− ' . Api::cop((int) $a['monto']) . (!empty($a['descuento']) ? ' descuento ' : ' abono ') . self::shortDate((string) $a['fecha']);
                 }
                 if ($i < $n - 1) {
                     $lines[] = '——————————';

@@ -60,8 +60,11 @@ Interés **% mensual compuesto por mes completo**:
 - Cada mes cumplido cobra `tasa × (capital + interés impago)`: el interés no pagado pasa a ser capital del mes siguiente. Ej.: 2.000.000 al 10% → 200.000 el mes 1; si abona 700.000 (200.000 a interés + 500.000 a capital) el mes 2 cobra 150.000; si no abona, cobra 220.000.
 - Un abono paga primero el interés pendiente; si ya está pagado, va directo a capital. Lo que sobre de la deuda queda como `exceso_pagado`.
 - **Cuotas**: `installments` + `periodicity` (`semanal|quincenal|mensual`). Por defecto 2 meses (2 mensuales / 4 quincenales / 8 semanales); máx. 60; `cuotas:0` = sin plan (usa `vence`). El capital se reparte igual y la última cuota absorbe el resto; cada cuota suma el interés de ese momento. Un abono adelantado cubre las cuotas en orden.
+- **Saldar con descuento**: en el abono, la casilla "Saldar con descuento" (API: `saldar: true` en `POST payments`) registra lo recibido y guarda el resto como un pago `kind: 'descuento'`: el préstamo queda en cero, pero el descuento no entra a ninguna cuenta ni cuenta como cobrado (`total_pagado` es solo dinero recibido; `descontado` aparte).
 - Nada se guarda calculado: se recalcula al consultar. La respuesta trae `interes_mes` (próximo cobro), `proximo_cobro`, `cuotas[]`, `cuota_vencida`, `dias_atraso`.
 - **Migración de datos:** la base se actualiza sola (`PRAGMA user_version`); antes de migrar un archivo existente guarda `storage/prestamos.sqlite.pre-v2.bak`.
+
+En el perfil de cada persona, los préstamos pagados van al final y plegados (se abren con un toque). En **Yo**, tocar una cuenta o fuente abre su detalle (`#/cuenta/<id>`): saldo, lo que entró y salió y todos sus movimientos por mes (préstamos, abonos, avances, comisiones, gastos), con botón para editarla.
 
 ## API (JSON)
 Base: `api/index.php?r=<ruta>`. Autenticación: `Authorization: Bearer <clave>` (o `X-Api-Key`). Montos en COP enteros; fechas `AAAA-MM-DD` (o `hoy`). Los campos aceptan alias en español (`persona`, `monto`, `interes`, `fecha`, `vence`, `notas`, `telefono`, `abono`).

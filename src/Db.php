@@ -18,7 +18,7 @@ final class Db
         return $pdo;
     }
 
-    private const LATEST = 7;
+    private const LATEST = 8;
 
     private static function migrate(PDO $pdo, string $path): void
     {
@@ -177,6 +177,14 @@ final class Db
                 }
             }
             $pdo->exec('PRAGMA user_version = 7');
+        }
+        if ($v < 8) {
+            // Descuento al saldar: baja la deuda pero no es dinero recibido (kind = 'descuento')
+            $cols = array_column($pdo->query('PRAGMA table_info(payments)')->fetchAll(), 'name');
+            if (!in_array('kind', $cols, true)) {
+                $pdo->exec("ALTER TABLE payments ADD COLUMN kind TEXT NOT NULL DEFAULT 'abono'");
+            }
+            $pdo->exec('PRAGMA user_version = 8');
         }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {

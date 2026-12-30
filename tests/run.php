@@ -267,15 +267,15 @@ $raw->exec("INSERT INTO payments VALUES (1,1,100000,'2026-12-20','n','x')");
 $raw->exec('PRAGMA user_version = 1');
 $raw = null;
 $migrated = Db::connect($old);
-check('versión del esquema = 7', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 7);
+check('versión del esquema = 8', (int) $migrated->query('PRAGMA user_version')->fetchColumn(), 8);
 check('la base con datos recibe la llave Bre-B', $migrated->query("SELECT pay_info FROM accounts WHERE name = 'Bre-B'")->fetchColumn(), '@recogedor (llave Bre-B, funciona desde cualquier banco)');
 check('conserva persona, préstamo y abono', [(int) $migrated->query('SELECT COUNT(*) FROM persons')->fetchColumn(), (int) $migrated->query('SELECT principal FROM loans')->fetchColumn(), (int) $migrated->query('SELECT amount FROM payments')->fetchColumn()], [1, 2000000, 100000]);
 check('el préstamo viejo queda sin plan de cuotas', $migrated->query('SELECT installments FROM loans')->fetchColumn(), null);
-check('se creó la copia previa .pre-v7.bak', is_file($old . '.pre-v7.bak'), true);
+check('se creó la copia previa .pre-v8.bak', is_file($old . '.pre-v8.bak'), true);
 check('hay cuenta Efectivo inicial', $migrated->query('SELECT name FROM accounts')->fetchColumn(), 'Efectivo');
 $migrated = null;
 @unlink($old);
-@unlink($old . '.pre-v7.bak');
+@unlink($old . '.pre-v8.bak');
 
 // Reparación: una BD que quedó en v2 sin la tabla idempotency debe repararse al abrir
 $fix = sys_get_temp_dir() . '/cobro_fix_' . getmypid() . '.sqlite';
@@ -285,13 +285,13 @@ $tmp->exec('DROP TABLE idempotency');
 $tmp->exec('PRAGMA user_version = 2');
 unset($tmp);
 $fixed = Db::connect($fix);
-check('BD v2 sin idempotency se repara (v7)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 7);
+check('BD v2 sin idempotency se repara (v8)', (int) $fixed->query('PRAGMA user_version')->fetchColumn(), 8);
 check('la tabla idempotency existe', (int) $fixed->query("SELECT COUNT(*) FROM sqlite_master WHERE name='idempotency'")->fetchColumn(), 1);
 $apiFix = new Api(new Repo($fixed));
 check('crear cuenta con cid funciona tras reparar', $apiFix->handle('POST', 'accounts', [], ['person_name' => 'Banco', 'kind' => 'banco', 'cid' => 'cfix12345678'])[0], 201);
 unset($fixed, $apiFix);
 @unlink($fix);
-@unlink($fix . '.pre-v7.bak');
+@unlink($fix . '.pre-v8.bak');
 
 echo "Sincronización: escrituras repetidas no duplican\n";
 [$api, $repo] = newApi();
@@ -522,6 +522,27 @@ $jt = Ledger::historyText(['prestamos' => [['start_date' => '2026-03-30', 'histo
 check('texto del historial con líneas', strpos($jt, "$1.000.000 ——— 30 mar\n+ $100.000 interés\n− $500.000 abono 25 abr\n——————————\n$600.000 ——— 30 abr") !== false, true);
 $z = Calculator::history(['principal' => 300000, 'rate' => 0, 'start_date' => '2026-01-10'], [['id' => 1, 'amount' => 100000, 'paid_at' => '2026-02-01']], '2026-03-01');
 check('sin interés: un bloque con sus abonos', [count($z['bloques']), $z['saldo']], [1, 200000]);
+
+echo "Saldar con descuento\n";
+[$dApi, $dRepo] = newApi();
+$t0 = date('Y-m-d');
+[$s, $r] = call($dApi, 'POST', 'loans', [], ['persona' => 'Carlos', 'monto' => 150000, 'interes' => 0, 'fecha' => $t0]);
+$dLoan = (int) $r['prestamo']['id'];
+$dAcc = $dRepo->createAccount('Caja', 'efectivo', 0, null, null);
+[$s, $r] = call($dApi, 'POST', 'payments', [], ['loan_id' => $dLoan, 'amount' => 120000, 'paid_at' => $t0, 'saldar' => true, 'account_id' => $dAcc['id']]);
+check('saldar: responde 201', $s, 201);
+check('saldar: descuenta lo que falta', $r['descuento'], 30000);
+check('saldar: el préstamo queda pagado', [$r['prestamo']['calculo']['estado'], $r['prestamo']['calculo']['total_adeudado']], ['pagado', 0]);
+check('saldar: lo cobrado es solo el dinero recibido', [$r['prestamo']['calculo']['total_pagado'], $r['prestamo']['calculo']['descontado']], [120000, 30000]);
+check('saldar: el texto lo explica', strpos($r['texto'], 'descontaste $30.000') !== false, true);
+check('saldar: el descuento no entra a la cuenta', array_sum(array_column($dRepo->listMovements(null, (int) $dAcc['id']), 'amount')), 120000);
+$st = call($dApi, 'GET', 'stats', ['gran' => 'mes', 'meses' => '1'])[1];
+check('saldar: métricas cuentan solo lo cobrado', $st['total']['cobrado'], 120000);
+[$s, $r] = call($dApi, 'POST', 'loans', [], ['persona' => 'Carlos', 'monto' => 100000, 'interes' => 0, 'fecha' => $t0]);
+[$s, $r] = call($dApi, 'POST', 'payments', [], ['loan_id' => (int) $r['prestamo']['id'], 'amount' => 40000, 'paid_at' => $t0]);
+check('abono normal: sin descuento y sigue debiendo', [$r['descuento'], $r['prestamo']['calculo']['total_adeudado']], [0, 60000]);
+$dh = Calculator::history(['principal' => 150000, 'rate' => 0, 'start_date' => '2026-01-01'], [['id' => 1, 'amount' => 120000, 'paid_at' => '2026-02-01'], ['id' => 2, 'amount' => 30000, 'paid_at' => '2026-02-01', 'kind' => 'descuento']], '2026-03-01');
+check('historial: el descuento sale como descuento', strpos(Ledger::historyText(['prestamos' => [['start_date' => '2026-01-01', 'historial' => $dh]]]), '− $30.000 descuento 1 feb') !== false, true);
 
 echo "\n$pass pasaron, $fail fallaron\n";
 exit($fail ? 1 : 0);

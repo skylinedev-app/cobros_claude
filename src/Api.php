@@ -261,17 +261,31 @@ final class Api
             $amount = $this->money($b['amount'] ?? null, 'amount');
             $date = $this->date($b['paid_at'] ?? $b['start_date'] ?? null, 'paid_at', true);
             $accountId = $this->accountRef($b['account_id'] ?? null);
+            $settle = !empty($b['saldar']) && $b['saldar'] !== 'false';
             $prev = Calculator::summarize($loan, $this->repo->paymentsForLoan((int) $loan['id']));
-            $p = $this->tx(function () use ($loan, $amount, $date, $b, $accountId) {
-                $p = $this->repo->addPayment((int) $loan['id'], $amount, $date, $this->str($b, 'note', 300) ?? $this->str($b, 'notes', 300), $accountId);
+            [$p, $disc] = $this->tx(function () use ($loan, $amount, $date, $b, $accountId, $settle) {
+                $lid = (int) $loan['id'];
+                $p = $this->repo->addPayment($lid, $amount, $date, $this->str($b, 'note', 300) ?? $this->str($b, 'notes', 300), $accountId);
                 $this->ledger->paymentMovement($loan, $p);
-                return $p;
+                $disc = 0;
+                if ($settle) {
+                    // Lo que falte a esa fecha se perdona: queda como descuento y el préstamo queda en cero
+                    $disc = Calculator::summarize($loan, $this->repo->paymentsForLoan($lid), $date)['total_adeudado'];
+                    if ($disc > 0) {
+                        $this->repo->addPayment($lid, $disc, $date, 'Descuento al saldar', null, 'descuento');
+                    }
+                }
+                return [$p, $disc];
             });
             $view = $this->loanView($loan, $this->repo->paymentsForLoan((int) $loan['id']), true);
-            $toI = $view['calculo']['interes_pagado'] - $prev['interes_pagado'];
-            $toC = $view['calculo']['capital_pagado'] - $prev['capital_pagado'];
-            $t = $loan['person_name'] . ' abonó ' . self::cop($amount) . ': ' . self::cop($toI) . ' a intereses y ' . self::cop($toC) . ' a capital. Ahora debe ' . self::cop($view['calculo']['total_adeudado']) . '.';
-            return [201, ['ok' => true, 'abono' => $p, 'prestamo' => $view, 'texto' => $t]];
+            if ($disc > 0) {
+                $t = $loan['person_name'] . ' pagó ' . self::cop($amount) . ' y le descontaste ' . self::cop($disc) . '. El préstamo quedó saldado.';
+            } else {
+                $toI = $view['calculo']['interes_pagado'] - $prev['interes_pagado'];
+                $toC = $view['calculo']['capital_pagado'] - $prev['capital_pagado'];
+                $t = $loan['person_name'] . ' abonó ' . self::cop($amount) . ': ' . self::cop($toI) . ' a intereses y ' . self::cop($toC) . ' a capital. Ahora debe ' . self::cop($view['calculo']['total_adeudado']) . '.';
+            }
+            return [201, ['ok' => true, 'abono' => $p, 'descuento' => $disc, 'prestamo' => $view, 'texto' => $t]];
         }
         if ($m === 'DELETE' && $id !== null) {
             if (!$this->repo->deletePayment($id)) {
@@ -475,7 +489,7 @@ final class Api
             }
             foreach ($pay[(int) $l['id']] ?? [] as $p) {
                 $pk = substr((string) $p['paid_at'], 0, 7);
-                if (isset($months[$pk])) {
+                if (isset($months[$pk]) && ($p['kind'] ?? 'abono') !== 'descuento') {
                     $months[$pk]['cobrado'] += (int) $p['amount'];
                 }
             }
@@ -860,6 +874,9 @@ final class Api
         foreach ($this->repo->listLoans() as $l) {
             $add(substr((string) $l['start_date'], 0, 10), 'prestado', (int) $l['principal']);
             foreach ($pay[(int) $l['id']] ?? [] as $p) {
+                if (($p['kind'] ?? 'abono') === 'descuento') {
+                    continue;
+                }
                 $add(substr((string) $p['paid_at'], 0, 10), 'cobrado', (int) $p['amount']);
             }
         }

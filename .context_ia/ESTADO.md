@@ -49,6 +49,10 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 - Migración v7 (`spaces.email`, `token_hash`, `token_expires`, `token_kind`). `src/Mailer.php` (mail() + `baseUrl`). `Spaces::issueLink/byToken/setPasswordWithToken`; rutas públicas `recover`, `token`, `token/password` en `api/index.php`; `admin/spaces` acepta `correo`, contraseña opcional (invitación) y `enviar_enlace`.
 - `Calculator::simulate(..., &$log)` + `Calculator::history()`; `Ledger::historyText()`; recordatorios traen `historial`; el mensaje ya no lleva "#id". Cliente: `openWa` abre hoja editable con casilla de historial (enlace real a wa.me), `linkSheet`, botones Correo/Enviar enlace, "¿Olvidaste tu contraseña?", pantalla `?t=` para crear contraseña. `Build::VERSION`=1.5.0. 177 pruebas + 19 HTTP (`scratchpad/http2.py`). NO verificado: entrega real de correo (mail() del hosting).
 
+### 10ª tanda (2026-12-30): pagados plegados, saldar con descuento y detalle de fuente
+- Migración v8: `payments.kind` ('abono'|'descuento'). `POST payments` con `saldar:true` crea el descuento por lo que falte a esa fecha (`Calculator::summarize(..., $date)`). `simulate` separa `total_pagado` (dinero) de `descontado`; summary/stats/recordatorios ignoran descuentos; `historyText` muestra "− $X descuento".
+- Cliente: `closedCard` + `abonosTl` (pagados abajo en `<details>`), casilla en `pay()`, `accountView` (ruta `#/cuenta/<id>`, usa `movements&month=all&account_id=`), `mvItem` compartido, `refreshMoney`, `numify()` en `api()` (algunos PHP devuelven ids/montos como texto). `Build::VERSION`=1.7.0. 186 pruebas. Probado en navegador con copia aislada `J:/www/cobro_e2e` (datos sintéticos).
+
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
 2. Crear `C:\Users\cesar\.claude\prestamos.env` con `PRESTAMOS_URL` y `PRESTAMOS_KEY` para la skill.
