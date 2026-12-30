@@ -55,7 +55,7 @@ UI mobile-first rehecha: `index.html` (sprite SVG, tabbar con FAB), `assets/app.
 
 ### 11ª tanda (2026-12-30): /finalizar-web (v1.8.0)
 - Auditoría en `docs/FINALIZAR_WEB.md`. `legal.php`, `404.html`, `LICENSE`; migración v9 (`spaces.terms_*`, tabla `audit`); rutas `terms/accept` y `account/delete`; `Spaces::delete`; `cobro_security_headers/host_allowed/legal` en bootstrap; SRI en CDN; tokens `--sp-*`/`--fs-*`; `sw.js` solo cachea la app como página offline.
-- Falta: `config.php` → `'legal' => ['responsable','ciudad','correo']`, y el titular en `LICENSE`. Commit local SIN push (regla de la skill).
+- Falta: `config.php` → `'legal' => ['responsable','ciudad','correo']`, y el titular en `LICENSE`. Subido a GitHub (2026-12-30).
 
 ## Pendiente (requiere al usuario)
 1. Subir al hosting y correr `php bin/setup.php --email=...` (guardar contraseña, clave API y clave de backups).
